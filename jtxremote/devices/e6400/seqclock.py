@@ -195,12 +195,12 @@ def set_tempo(e, bpm: int, log=print) -> int:
     return bpm
 
 
-def tempo_report(port: str, device: int, bpm: int, opener=None, log=lambda s: None) -> dict:
+def tempo_report(port: str, device: int, bpm: int, opener, log=lambda s: None) -> dict:
     """`set_tempo` as one answer, for a command or the phone: {"ok", "tempo" (read back; None if not set),
     "summary"}. A unit that doesn't answer, or a tempo out of range, changes nothing."""
-    from . import driver as rem
-    try:                                         # no such port is a SystemExit from studiotools.applemidi (hub off)
-        e = rem.E64((opener or rem.open_port)(port), device=device, timeout=2.0)
+    from .driver import E6400
+    try:                                         # no such port is a SystemExit from the studio transport (hub off)
+        e = E6400(opener(port), device=device, timeout=2.0)
         e.open()
     except (RemoteError, OSError, SystemExit):
         return {"ok": False, "tempo": None,
