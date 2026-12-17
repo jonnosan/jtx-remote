@@ -1,0 +1,32 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "jtx-remote"
+version = "0.1.0"
+description = "One CLI to drive and inspect MIDI gear over its remote panel, memory monitor, or custom firmware."
+readme = "README.md"
+requires-python = ">=3.9"
+license = { text = "MIT" }
+authors = [{ name = "Jonno" }]
+keywords = ["midi", "sysex", "remote", "firmware", "reverse-engineering", "squarp", "pyramid"]
+classifiers = [
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Topic :: Multimedia :: Sound/Audio :: MIDI",
+]
+dependencies = []
+
+[project.optional-dependencies]
+rtmidi = ["python-rtmidi>=1.5"]
+dev = ["pytest>=7"]
+
+[project.scripts]
+jtx-remote = "jtxremote.core.cli:main"
+
+[project.urls]
+"Protocol notes" = "https://github.com/jonnosan/jtx-undocumented-midi-details"
+
+[tool.setuptools.packages.find]
+include = ["jtxremote*"]

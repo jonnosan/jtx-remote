@@ -1,0 +1,150 @@
+"""`jtx-remote` — one CLI for every device plugin.
+
+    jtx-remote --list-ports
+    jtx-remote [--port NAME] <device> <verb> [args]
+
+Verbs are offered per device by capability (RemotePanel / Monitor / Firmware):
+
+    <device> keys                      list the controls you can press         (panel)
+    <device> press KEY                 tap a control                           (panel, port)
+    <device> chord MOD KEY             hold MOD, tap KEY                        (panel, port)
+    <device> read-screen               print the screen once                   (panel, port)
+    <device> map [--seconds S]         mirror panel events as you press them    (panel, port)
+    <device> watch [--seconds S]       print the screen whenever it changes     (panel, port)
+    <device> ping                      is the monitor answering?               (monitor, port)
+    <device> peek ADDR N               read N bytes at ADDR                     (monitor, port)
+    <device> poke ADDR HEXBYTES        write bytes at ADDR                      (monitor, port)
+    <device> call TARGET [A0] [A1]     run a routine, print r0                  (monitor, port)
+    <device> flash STOCK [OUT]         build the custom image from your stock   (firmware)
+    <device> flash-help                how to flash and revert                  (firmware)
+"""
+
+import argparse
+import sys
+
+from ..devices import pyramid as _pyramid  # noqa: F401  (registers the plugin)
+from . import midi, registry
+from .capabilities import Firmware, Monitor, RemotePanel
+
+
+def _verbs():
+    """verb -> (capability, needs_port, handler(dev, rest, out))."""
+    def ping(dev, rest, out):
+        out("answering" if dev.ping() else "no answer")
+
+    def peek(dev, rest, out):
+        addr, n = int(rest[0], 0), int(rest[1], 0)
+        out(" ".join(f"{b:02x}" for b in dev.peek(addr, n)))
+
+    def poke(dev, rest, out):
+        dev.poke(int(rest[0], 0), bytes.fromhex(rest[1]))
+        out("ok")
+
+    def call(dev, rest, out):
+        args = [int(x, 0) for x in rest[1:3]]
+        out(f"{dev.call(int(rest[0], 0), *args):#010x}")
+
+    def keys(dev, rest, out):
+        out(" ".join(dev.keys()))
+
+    def press(dev, rest, out):
+        dev.press(rest[0]); out("ok")
+
+    def chord(dev, rest, out):
+        dev.chord(rest[0], rest[1]); out("ok")
+
+    def read_screen(dev, rest, out):
+        out(dev.screen_text(dev.read_screen()))
+
+    def do_map(dev, rest, out):
+        secs = _seconds(rest, 90.0)
+        dev.capture_keys(secs, on_event=lambda t, c: out(f"type=0x{t:02x} code=0x{c:02x} ({c})"))
+
+    def watch(dev, rest, out):
+        secs = _seconds(rest, 10.0)
+        dev.watch_screen(secs, on_screen=lambda rows: out(dev.screen_text(rows) + "\n--"))
+
+    def flash(dev, rest, out):
+        stock = rest[0]
+        outp = rest[1] if len(rest) > 1 else "custom-firmware.bin"
+        n = dev.build_image_file(stock, outp)
+        out(f"{outp}: {n} bytes\n{dev.flash_help()}")
+
+    def flash_help(dev, rest, out):
+        out(dev.flash_help())
+
+    return {
+        "ping": (Monitor, True, ping),
+        "peek": (Monitor, True, peek),
+        "poke": (Monitor, True, poke),
+        "call": (Monitor, True, call),
+        "keys": (RemotePanel, False, keys),
+        "press": (RemotePanel, True, press),
+        "chord": (RemotePanel, True, chord),
+        "read-screen": (RemotePanel, True, read_screen),
+        "map": (RemotePanel, True, do_map),
+        "watch": (RemotePanel, True, watch),
+        "flash": (Firmware, False, flash),
+        "flash-help": (Firmware, False, flash_help),
+    }
+
+
+def _seconds(rest, default):
+    for i, a in enumerate(rest):
+        if a == "--seconds" and i + 1 < len(rest):
+            return float(rest[i + 1])
+    return default
+
+
+def main(argv=None, device=None, out=print) -> int:
+    verbs = _verbs()
+    ap = argparse.ArgumentParser(prog="jtx-remote", add_help=True,
+                                 description="One remote-control CLI for the devices we have patched or mapped.")
+    ap.add_argument("--port", help="a MIDI port name (substring match); needs the rtmidi extra")
+    ap.add_argument("--list-ports", action="store_true", help="list MIDI input ports and exit")
+    ap.add_argument("device", nargs="?", help=f"one of: {', '.join(registry.names())}")
+    ap.add_argument("verb", nargs="?", help="a verb (see --help)")
+    ap.add_argument("rest", nargs=argparse.REMAINDER, help="verb arguments")
+    a = ap.parse_args(argv)
+
+    if a.list_ports:
+        for p in midi.list_ports():
+            out(p)
+        return 0
+    if not a.device or not a.verb:
+        ap.print_help()
+        return 2
+    if a.verb not in verbs:
+        out(f"unknown verb {a.verb!r}; see --help")
+        return 2
+
+    cls = registry.get(a.device) if device is None else type(device)
+    if cls is None:
+        out(f"unknown device {a.device!r}; known: {', '.join(registry.names())}")
+        return 2
+    capability, needs_port, handler = verbs[a.verb]
+    if not issubclass(cls, capability):
+        out(f"{a.device} does not support {a.verb} ({capability.__name__})")
+        return 2
+
+    port = None
+    if device is not None:
+        dev = device
+    elif needs_port:
+        if not a.port:
+            out(f"{a.verb} needs a MIDI port: pass --port NAME (jtx-remote --list-ports to see them)")
+            return 2
+        port = midi.open_port(a.port)
+        dev = cls(port)
+    else:
+        dev = cls(None)
+    try:
+        handler(dev, a.rest, out)
+        return 0
+    finally:
+        if port is not None and hasattr(port, "close"):
+            port.close()
+
+
+if __name__ == "__main__":
+    sys.exit(main())
