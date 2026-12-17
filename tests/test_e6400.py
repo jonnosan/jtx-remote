@@ -48,7 +48,7 @@ def test_screen_round_trip():
 # ---- driver over the sim -------------------------------------------------------------------------------------
 def dev(os="4.63"):
     sim = E.FakeE64(os=os)
-    return E.E6400(sim, reply_timeout=0.3, key_gap=0), sim
+    return E.E6400(sim, timeout=0.3, key_gap=0), sim
 
 
 def test_peek_poke_round_trip_and_pagination():
@@ -116,7 +116,7 @@ def test_capture_keys_reads_the_units_own_presses():
                 self._done = True
                 self.press_physical(89, 1)
             return super().recv(timeout)
-    d = E.E6400(Pressing(), reply_timeout=0.2)
+    d = E.E6400(Pressing(), timeout=0.2)
     assert d.capture_keys(0.1) == [(89, 1)]
 
 
