@@ -32,8 +32,9 @@ More to come. (The E6400 was previously the standalone
 ## Install
 
 ```
-pip install jtx-remote            # the CLI and the device plugins
+pip install jtx-remote            # the CLI and the device plugins (zero runtime dependencies)
 pip install jtx-remote[rtmidi]    # add a batteries-included MIDI backend (python-rtmidi)
+pip install jtx-remote[samples]   # add numpy, needed only to read/write E4B sample PCM (see the formats library)
 ```
 
 Without the `rtmidi` extra, bring your own port: any object with `send(bytes)` and `recv(timeout) -> bytes | None`
@@ -77,6 +78,29 @@ jtx-remote pyramid flash-help
 `flash` only ever **builds** an image on your computer from your own stock image — it checks the stock by SHA-256,
 applies our delta, and checks the result. It does not touch the device; you flash it yourself the normal way, and
 your stock image is always your way back. No manufacturer firmware is distributed here.
+
+## Bank and disk files (a library, not a CLI)
+
+Beyond driving the unit, `jtxremote.formats` reads and writes the E6400's reverse-engineered **file formats** — so
+you can build a bank on a computer and load it the normal way, no live device needed. This is a Python library,
+not CLI verbs, and not a patch editor: it's the on-disk formats, documented alongside the protocols in the notes
+repo.
+
+```python
+from jtxremote.formats import e4b, emu3, e3bank, banklib
+
+bank = e4b.Bank.unpack(open("MyBank.E4B", "rb").read())     # read an EOS .E4B bank
+imgs = e4b.floppy_images(bank, "My Song")                   # or split it across EOS boot floppies
+with emu3.Disk("HD.hda") as d:                              # list / edit an EMU3 hard-disk image
+    for folder in d.folders():
+        print([e.name for e in d.banks(folder)])
+for ref in banklib.banks("library.iso"):                    # list presets in a bank source
+    print(ref.name)
+```
+
+`emu3`, `e3bank` and `banklib` are pure standard library; `e4b`'s sample PCM uses numpy, the optional `samples`
+extra (`pip install jtx-remote[samples]`), so the CLI and the panel/monitor/firmware plugins keep **zero runtime
+dependencies**.
 
 ## Status
 

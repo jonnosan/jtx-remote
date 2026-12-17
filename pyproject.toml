@@ -20,7 +20,8 @@ dependencies = []
 
 [project.optional-dependencies]
 rtmidi = ["python-rtmidi>=1.5"]
-dev = ["pytest>=7"]
+samples = ["numpy>=1.21"]            # reading/writing E4B sample PCM (jtxremote.formats.e4b); the CLI core needs none
+dev = ["pytest>=7", "numpy>=1.21"]
 
 [project.scripts]
 jtx-remote = "jtxremote.core.cli:main"
