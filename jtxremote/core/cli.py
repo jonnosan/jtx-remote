@@ -22,6 +22,7 @@ Verbs are offered per device by capability (RemotePanel / Monitor / Firmware):
 import argparse
 import sys
 
+from ..devices import e6400 as _e6400  # noqa: F401  (registers the plugin)
 from ..devices import orbit9090 as _orbit9090  # noqa: F401  (registers the plugin)
 from ..devices import pyramid as _pyramid  # noqa: F401  (registers the plugin)
 from . import midi, registry
@@ -59,7 +60,7 @@ def _verbs():
 
     def do_map(dev, rest, out):
         secs = _seconds(rest, 90.0)
-        dev.capture_keys(secs, on_event=lambda t, c: out(f"type=0x{t:02x} code=0x{c:02x} ({c})"))
+        dev.capture_keys(secs, on_event=lambda a, b: out(dev.format_event(a, b)))
 
     def watch(dev, rest, out):
         secs = _seconds(rest, 10.0)
@@ -146,6 +147,9 @@ def main(argv=None, device=None, out=print) -> int:
         out(f"{a.device} does not support {a.verb}")
         return 2
     finally:
+        close = getattr(dev, "close", None)       # e.g. end a panel session the verb opened
+        if callable(close):
+            close()
         if port is not None and hasattr(port, "close"):
             port.close()
 

@@ -40,8 +40,14 @@ class RemotePanel:
         raise NotImplementedError
 
     def capture_keys(self, seconds: float, on_event=None) -> list:
-        """Mirror panel events for `seconds` and return the `(type, code)` pairs seen (the 'map' verb)."""
+        """Mirror panel events for `seconds` and return the pairs seen (the 'map' verb). The pair is usually
+        `(type, code)`; a device whose events have another shape documents its own and overrides `format_event`."""
         raise NotImplementedError
+
+    def format_event(self, a, b) -> str:
+        """One line for a `capture_keys` event, for the 'map' verb's display. The default reads the pair as
+        (type, code); a device with a different event shape overrides this."""
+        return f"type=0x{a:02x} code=0x{b:02x} ({b})"
 
     def watch_screen(self, seconds: float, interval: float = 0.3, on_screen=None):
         """Read the screen every `interval`s for `seconds`, calling `on_screen(screen)` on each change. Generic:

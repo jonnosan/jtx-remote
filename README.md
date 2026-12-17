@@ -24,9 +24,10 @@ A plugin per device declares which of three capabilities the unit exposes:
 |---|---|---|---|---|
 | `pyramid` | ✓ | ✓ | ✓ | Squarp Pyramid (MK1), via the **PyraOS 4.03-M1** patch. Encoder *turns* can't be injected; the SD-write tee isn't exposed |
 | `orbit9090` | ✓ | | | E-mu Orbit 9090 (V2), its **stock** front panel (6 switches + a 2×16 character screen with a cursor and LEDs). No `map` (it has no screen-event tee); the data wheel is the `down`/`up` keys |
+| `e6400` | ✓ | ✓ | ✓ | E-mu E6400 and its Classic E4 siblings. Panel (press keys, read the 240×64 screen, `map` the unit's own key presses) on **stock EOS 4.62**; the monitor on **EOS 4.63** (`flash` builds that image from your stock 4.62 floppy). No `chord` (the panel has no key-combination surface) |
 
-More to come. The sibling project [e6400-remote](https://github.com/jonnosan/e6400-remote) covers the E-mu E6400
-as a standalone tool for now.
+More to come. (The E6400 was previously the standalone
+[e6400-remote](https://github.com/jonnosan/e6400-remote), now folded in here; that project is frozen.)
 
 ## Install
 
@@ -56,8 +57,16 @@ jtx-remote --port "Orbit" orbit9090 read-screen
 jtx-remote --port "Orbit" orbit9090 press cursor
 jtx-remote --port "Orbit" orbit9090 keys
 
+# E-mu E6400 (panel on stock EOS 4.62; peek/poke/call need EOS 4.63)
+jtx-remote --port "E6400" e6400 press master
+jtx-remote --port "E6400" e6400 read-screen
+jtx-remote --port "E6400" e6400 map --seconds 60          # press keys on the unit; prints each code
+jtx-remote --port "E6400" e6400 ping                      # is EOS 4.63 running?
+jtx-remote --port "E6400" e6400 peek 0xf4c5b8 16
+
 # build the custom firmware from your own stock image (no MIDI needed)
 jtx-remote pyramid flash PyraOs.bin PyraOs-4.03-M1.bin
+jtx-remote e6400 flash eos462update.img eos463.img
 jtx-remote pyramid flash-help
 ```
 
