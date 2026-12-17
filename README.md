@@ -5,8 +5,11 @@ firmware** — for devices that have one but no first-class way to reach it from
 front end; the protocols it speaks are written up in
 [jtx-undocumented-midi-details](https://github.com/jonnosan/jtx-undocumented-midi-details).
 
-Its niche is **remote panels, remote monitors and custom firmware**. It is deliberately *not* a patch/preset
-editor — plenty of device-specific and generic editors already cover documented SysEx, CC and NRPN.
+Its niche is **the undocumented ways into a device** — its remote panel, its memory monitor, its custom
+firmware, and (where we've reverse-engineered them) its editor-parameter SysEx and on-disk bank formats. It
+is deliberately *not* a general patch/preset editor or librarian GUI — plenty of those already cover
+documented SysEx, CC and NRPN; jtx-remote drives the protocols that aren't documented, and leaves the
+documented ones to the editors that already do them well.
 
 ## What it can do
 
