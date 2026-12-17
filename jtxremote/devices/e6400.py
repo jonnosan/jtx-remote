@@ -7,9 +7,10 @@ Capabilities:
   ignores it; `ping` says whether 4.63 is running.
 - Firmware: build the EOS 4.63 installer image from your own stock 4.62 OS floppy image.
 
-The protocols are written up at https://github.com/jonnosan/jtx-undocumented-midi-details (e6400/): the panel and
-editor extras in midi-undocumented.md, the monitor in eos-4.63.md. A `FakeE64` Port backs the tests. (The `chord`
-panel verb isn't offered: the E6400's panel has no meaningful key-combination surface.)
+The remote panel is E-mu's "PEPtalk" protocol (product 0x7F); it and the monitor are written up, with prior art
+credited, at https://github.com/jonnosan/jtx-undocumented-midi-details/tree/main/e6400 (the panel and editor extras
+in midi-undocumented.md, the monitor in eos-4.63.md). A `FakeE64` Port backs the tests. (The `chord` panel verb
+isn't offered: the E6400's panel has no meaningful key-combination surface.)
 """
 
 from __future__ import annotations
