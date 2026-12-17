@@ -22,6 +22,7 @@ Verbs are offered per device by capability (RemotePanel / Monitor / Firmware):
 import argparse
 import sys
 
+from ..devices import orbit9090 as _orbit9090  # noqa: F401  (registers the plugin)
 from ..devices import pyramid as _pyramid  # noqa: F401  (registers the plugin)
 from . import midi, registry
 from .capabilities import Firmware, Monitor, RemotePanel
@@ -141,6 +142,9 @@ def main(argv=None, device=None, out=print) -> int:
     try:
         handler(dev, a.rest, out)
         return 0
+    except NotImplementedError:
+        out(f"{a.device} does not support {a.verb}")
+        return 2
     finally:
         if port is not None and hasattr(port, "close"):
             port.close()

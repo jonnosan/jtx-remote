@@ -8,9 +8,16 @@ for a device whose class is an instance of that capability. Each verb maps to a 
 
 from __future__ import annotations
 
+import time
+
 
 class RemotePanel:
-    """Drive the front panel over MIDI: press controls, read the screen, hold chords."""
+    """Drive the front panel over MIDI: press controls, read the screen, hold chords.
+
+    A device's "screen" is whatever `read_screen` returns (a pixel grid, a character display with a cursor, …);
+    `screen_text` renders that same object for a terminal, so the CLI stays device-agnostic. Devices implement the
+    verbs they have; the rest keep the `NotImplementedError` below and the CLI reports them as unsupported.
+    """
 
     def keys(self) -> list[str]:
         """The names of the controls that can be pressed."""
@@ -24,21 +31,31 @@ class RemotePanel:
         """Hold `modifier`, tap `key`, release `modifier`."""
         raise NotImplementedError
 
-    def read_screen(self) -> list[list[int]]:
-        """The display as rows of pixels (0/1)."""
+    def read_screen(self):
+        """The display, in whatever form this device uses (pixels, text + cursor, …)."""
         raise NotImplementedError
 
-    def screen_text(self, rows) -> str:
-        """`rows` rendered for a terminal."""
+    def screen_text(self, screen) -> str:
+        """Render a `read_screen` result for a terminal."""
         raise NotImplementedError
 
     def capture_keys(self, seconds: float, on_event=None) -> list:
         """Mirror panel events for `seconds` and return the `(type, code)` pairs seen (the 'map' verb)."""
         raise NotImplementedError
 
-    def watch_screen(self, seconds: float, on_screen=None):
-        """Read the screen repeatedly for `seconds`, calling `on_screen(rows)` on each change."""
-        raise NotImplementedError
+    def watch_screen(self, seconds: float, interval: float = 0.3, on_screen=None):
+        """Read the screen every `interval`s for `seconds`, calling `on_screen(screen)` on each change. Generic:
+        it uses this device's own `read_screen`."""
+        last = None
+        end = time.monotonic() + seconds
+        while time.monotonic() < end:
+            screen = self.read_screen()
+            if screen != last:
+                last = screen
+                if on_screen:
+                    on_screen(screen)
+            time.sleep(interval)
+        return last
 
 
 class Monitor:

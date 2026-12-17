@@ -23,6 +23,7 @@ A plugin per device declares which of three capabilities the unit exposes:
 | Device | RemotePanel | Monitor | Firmware | Notes |
 |---|---|---|---|---|
 | `pyramid` | ✓ | ✓ | ✓ | Squarp Pyramid (MK1), via the **PyraOS 4.03-M1** patch. Encoder *turns* can't be injected; the SD-write tee isn't exposed |
+| `orbit9090` | ✓ | | | E-mu Orbit 9090 (V2), its **stock** front panel (6 switches + a 2×16 character screen with a cursor and LEDs). No `map` (it has no screen-event tee); the data wheel is the `down`/`up` keys |
 
 More to come. The sibling project [e6400-remote](https://github.com/jonnosan/e6400-remote) covers the E-mu E6400
 as a standalone tool for now.
@@ -49,6 +50,11 @@ jtx-remote --port "Pyramid" pyramid chord seq pad3
 jtx-remote --port "Pyramid" pyramid read-screen
 jtx-remote --port "Pyramid" pyramid peek 0x0809b000 16
 jtx-remote --port "Pyramid" pyramid map --seconds 60      # press controls; prints each code
+
+# E-mu Orbit 9090 (stock firmware)
+jtx-remote --port "Orbit" orbit9090 read-screen
+jtx-remote --port "Orbit" orbit9090 press cursor
+jtx-remote --port "Orbit" orbit9090 keys
 
 # build the custom firmware from your own stock image (no MIDI needed)
 jtx-remote pyramid flash PyraOs.bin PyraOs-4.03-M1.bin

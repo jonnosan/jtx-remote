@@ -237,17 +237,7 @@ class Pyramid(RemotePanel, Monitor, Firmware):
             self.set_flags()
         return events
 
-    def watch_screen(self, seconds: float = 10.0, interval: float = 0.3, on_screen=None):
-        last = None
-        end = time.monotonic() + seconds
-        while time.monotonic() < end:
-            rows = self.read_screen()
-            if rows != last:
-                last = rows
-                if on_screen:
-                    on_screen(rows)
-            time.sleep(interval)
-        return last
+    # watch_screen is the generic one from RemotePanel (polls this plugin's read_screen)
 
     # -- Firmware
     def build_image_file(self, stock_path: str, out_path: str) -> int:
