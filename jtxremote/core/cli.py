@@ -25,6 +25,7 @@ import sys
 from ..devices import e6400 as _e6400  # noqa: F401  (registers the plugin)
 from ..devices import orbit9090 as _orbit9090  # noqa: F401  (registers the plugin)
 from ..devices import pyramid as _pyramid  # noqa: F401  (registers the plugin)
+from ..devices import sr18 as _sr18  # noqa: F401  (registers the plugin)
 from . import midi, registry
 from .capabilities import Firmware, Monitor, RemotePanel
 
