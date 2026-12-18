@@ -38,6 +38,24 @@ LAYERS = {"drums": 0, "perc": 1, "bass": 2}
 _LAYER_STRIDE = 16
 _CHANNEL_OFF = 0x14
 
+# Persisting the Setup across a power-cycle: FUN_0000f67a (runtime 0xf67a) is the app's own *no-argument*
+# save-and-notify handler -- it broadcasts 0x8000007, then runs SetupToStored (RAM Setup -> 128-byte buffer) and
+# writes that buffer to the setup file on the serial flash, all through the firmware's tested path. So the monitor
+# triggers a persist with a plain `call` (no args needed). This writes persistent memory; the setup is expendable
+# (a factory reset restores it), but it is still a flash write, so persist=True is opt-in. (Read from the firmware.)
+SAVE_SETUP = 0x0000F67A
+
+# The Blackfin CORE MMRs (0xFFE00000+) -- event vectors (EVT), CEC, core timer, cache/MMU. A plain byte peek/poke
+# of this region faults the core and HALTS the firmware (scrolling an assert), so the unit needs a power cycle:
+# learned the hard way reading EVT1 (0xffe02004) on 18 Dec 2026. The host refuses the whole region.
+CORE_MMR_LO = 0xFFE00000
+
+
+def _refuse_core_mmr(addr: int, length: int, what: str) -> None:
+    if addr + max(length, 1) > CORE_MMR_LO:          # range reaches into 0xFFE00000+
+        raise SR18Error(f"{what} {addr:#010x} (+{length}) hits the Blackfin core MMRs (>= {CORE_MMR_LO:#x}): "
+                        f"a core-MMR access faults and wedges the unit (power-cycle). Refused.")
+
 
 def channel_addr(layer: str) -> int:
     if layer not in LAYERS:
@@ -148,6 +166,7 @@ class SR18(Monitor):
         return (p[0], p[1]) if p and len(p) >= 2 else None
 
     def peek(self, addr: int, length: int) -> bytes:
+        _refuse_core_mmr(addr, length, "peek")
         out = bytearray()
         while len(out) < length:
             n = min(MON_MAX_PEEK, length - len(out))
@@ -164,6 +183,7 @@ class SR18(Monitor):
 
     def poke(self, addr: int, data: bytes) -> None:
         data = bytes(data)
+        _refuse_core_mmr(addr, len(data), "poke")
         done = 0
         while done < len(data):
             chunk = data[done:done + MON_MAX_POKE]
@@ -197,15 +217,23 @@ class SR18(Monitor):
     def channels(self) -> dict:
         return {name: self.channel(name) for name in LAYERS}
 
-    def set_channel(self, layer: str, ch: int) -> None:
+    def set_channel(self, layer: str, ch: int, persist: bool = False) -> None:
         """Set `layer`'s receive channel (0 = OMNI, 1-16) **live** — it takes effect at once, because reception
-        reads the Setup struct in RAM. NOTE: it is not yet persisted, so it reverts on power-cycle; persisting it
-        (serialise + write the setup file) is a follow-up that needs the monitor's `call` to pass arguments. Set it
-        at the start of a guest session. There is no stock remote path for this at all — the channel is panel-only
-        on an unpatched unit."""
+        reads the Setup struct in RAM. With `persist=True` it also writes the setup to the serial flash
+        (`save_setup`) so it survives a power-cycle. Without it the change reverts on power-cycle. There is no
+        stock remote path for this at all — the channel is panel-only on an unpatched unit."""
         if not 0 <= ch <= 16:
             raise SR18Error("channel is 0 (OMNI) .. 16")
         self.poke(channel_addr(layer), bytes([ch]))
+        if persist:
+            self.save_setup()
+
+    def save_setup(self) -> None:
+        """Persist the current RAM Setup to the serial flash, via the firmware's own save-and-notify handler
+        (`SAVE_SETUP` = runtime 0xf67a): it runs SetupToStored + writes the 128-byte setup file. Use after
+        poking Setup fields so they survive a power-cycle. This writes persistent memory (the setup is expendable;
+        a factory reset restores it)."""
+        self.call(SAVE_SETUP)
 
     def flash_help(self) -> str:
         return FLASH_HELP
@@ -225,8 +253,16 @@ class FakeSR18:
         self.mem: dict[int, int] = {}
         self.calls: dict[int, int] = {}
         self._out: list[bytes] = []
-        for name, factory in (("drums", 10), ("perc", 10), ("bass", 1)):   # factory channels
-            self.mem[channel_addr(name)] = factory
+        self._factory = {name: ch for name, ch in (("drums", 10), ("perc", 10), ("bass", 1))}
+        self._stored: dict[str, int] = {}          # the "serial flash" copy written by save_setup
+        for name, ch in self._factory.items():     # factory channels in RAM at boot
+            self.mem[channel_addr(name)] = ch
+
+    def reboot(self):
+        """Model a power-cycle: RAM Setup reloads from the serial-flash copy (save_setup), else factory."""
+        for name in LAYERS:
+            self.mem[channel_addr(name)] = self._stored.get(name, self._factory[name])
+        self._out.clear()
 
     # default-refused poke regions (mirrors the monitor's safety policy; see gear/sr18-patch-m1.md K5)
     @staticmethod
@@ -259,7 +295,11 @@ class FakeSR18:
             self._reply(POKE | REPLY, [*pl[0:5], sum(data) & 0x7F])
         elif op == CALL and len(pl) >= 5:
             a = from_v7(pl[0:5])
-            self._reply(CALL | REPLY, v7(self.calls.get(a, 0) & 0xFFFFFFFF, 5))
+            if a == SAVE_SETUP:                     # the firmware save-and-notify handler: persist the Setup
+                self._stored = {name: self.mem.get(channel_addr(name), 0) for name in LAYERS}
+                self._reply(CALL | REPLY, v7(0, 5))
+            else:
+                self._reply(CALL | REPLY, v7(self.calls.get(a, 0) & 0xFFFFFFFF, 5))
         else:
             self._reply(ERROR, [op])
 

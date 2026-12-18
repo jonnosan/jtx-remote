@@ -100,6 +100,37 @@ def test_channel_read_and_set_live():
     assert d.channels() == {"drums": 0, "perc": 9, "bass": 1}
 
 
+def test_set_channel_persist_survives_reboot():
+    d, sim = dev()
+    d.set_channel("bass", 3, persist=True)   # live + written to the serial flash
+    sim.reboot()
+    assert d.channels() == {"drums": 10, "perc": 10, "bass": 3}   # bass survived
+    d.set_channel("perc", 7)                 # live only, no persist
+    sim.reboot()
+    assert d.channels() == {"drums": 10, "perc": 10, "bass": 3}   # perc reverted; bass still there
+
+
+def test_save_setup_persists_the_whole_setup():
+    d, sim = dev()
+    d.set_channel("drums", 1)                # live
+    d.set_channel("perc", 2)                 # live
+    d.save_setup()                           # snapshots the WHOLE current setup (as SetupToStored does)
+    d.set_channel("perc", 5)                 # changed after the save -> not persisted
+    sim.reboot()
+    assert d.channels() == {"drums": 1, "perc": 2, "bass": 1}
+
+
+def test_core_mmr_peek_poke_refused():
+    d, _ = dev()
+    for a, n in [(0xFFE02004, 4), (0xFFE00000, 1), (0xFFFFF000, 16)]:
+        with pytest.raises(S.SR18Error):
+            d.peek(a, n)
+        with pytest.raises(S.SR18Error):
+            d.poke(a, b"\x00" * n)
+    d.peek(0x0042EEA4, 1)            # normal addresses still fine
+    d.peek(0x20000000, 16)           # the NOR window is below the core MMRs
+
+
 def test_set_channel_rejects_out_of_range():
     d, _ = dev()
     for bad in (-1, 17, 99):

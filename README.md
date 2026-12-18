@@ -28,6 +28,7 @@ A plugin per device declares which of three capabilities the unit exposes:
 | `pyramid` | ✓ | ✓ | ✓ | Squarp Pyramid (MK1), via the **PyraOS 4.03-M1** patch. Encoder *turns* can't be injected; the SD-write tee isn't exposed |
 | `orbit9090` | ✓ | | | E-mu Orbit 9090 (V2), its **stock** front panel (6 switches + a 2×16 character screen with a cursor and LEDs). No `map` (it has no screen-event tee); the data wheel is the `down`/`up` keys |
 | `e6400` | ✓ | ✓ | ✓ | E-mu E6400 and its Classic E4 siblings. Panel (press keys, read the 240×64 screen, `map` the unit's own key presses) on **stock EOS 4.62** — E-mu's [PEPtalk](https://github.com/jonnosan/jtx-undocumented-midi-details/tree/main/e6400) protocol, prior art credited there; the monitor on **EOS 4.63** (`flash` builds that image from your stock 4.62 floppy). No `chord` (the panel has no key-combination surface) |
+| `sr18` | | ✓ | | Alesis SR-18 (and the shared-board Akai XR20), via the **1.02-M1** monitor patch (ping/peek/poke/call). Adds a remote per-layer MIDI-channel set the stock unit has no path to (`channel`/`set_channel`, `--persist`/`save_setup` writing the serial-flash setup). Built from the firmware image and our own RE. RemotePanel (key inject + screen read) and a Firmware capability (reflash-over-MIDI + watchdog self-reboot, both proven on hardware) are next to fold in |
 
 More to come. (The E6400 was previously the standalone
 [e6400-remote](https://github.com/jonnosan/e6400-remote), now folded in here; that project is frozen.)
