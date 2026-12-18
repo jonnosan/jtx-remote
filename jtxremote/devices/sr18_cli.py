@@ -1,0 +1,143 @@
+"""The SR-18-specific `jtx-remote` verbs over the factory sound ROM — all **read-only**:
+
+    sr18 catalogue [--sounds|--samples|--kits] [--usage] [--detail] [--tsv FILE]
+    sr18 get-sample <id> OUT.wav
+    sr18 get-sound <name> OUT_DIR/
+
+Wired in through `SR18.cli_verbs()`; the decoding is `sr18_soundrom.SoundRom`, driven live by `SR18.read_flash`.
+`--detail` reads each sample's header (rate / length / loop); `--usage` maps sounds<->samples and kits.
+"""
+from __future__ import annotations
+
+import pathlib
+
+from ..formats._wav import smpl_chunk, wav_bytes
+
+
+def _parse(rest, valopts=("--tsv",)):
+    """Tiny arg split: (positionals, flags set, {valopt: value}). Only `valopts` take a following value."""
+    pos, flags, vals, i = [], set(), {}, 0
+    while i < len(rest):
+        a = rest[i]
+        if a in valopts:
+            vals[a] = rest[i + 1] if i + 1 < len(rest) else None
+            i += 2
+        elif a.startswith("--"):
+            flags.add(a)
+            i += 1
+        else:
+            pos.append(a)
+            i += 1
+    return pos, flags, vals
+
+
+def _write(out, lines, tsv):
+    if tsv:
+        pathlib.Path(tsv).write_text("\n".join(lines) + "\n")
+        out(f"wrote {tsv} ({len(lines) - 1} rows)")
+    else:
+        for ln in lines:
+            out(ln)
+
+
+def catalogue(dev, rest, out):
+    _, flags, vals = _parse(rest)
+    rom = dev.sound_rom()
+    tsv = vals.get("--tsv")
+
+    if "--samples" in flags:
+        detail = "--detail" in flags
+        usage = rom_sample_users(rom) if "--usage" in flags else None
+        samples = rom.samples(detail=detail)
+        cols = "sample_id\tlength\tsectors" + ("\trate\tseconds\tchannels\tloop" if detail else "") + \
+               ("\tn_sounds\tused_by" if usage is not None else "")
+        lines = [cols]
+        for s in samples:
+            row = [s.id, str(s.length), f"{s.sectors.start:#x}-{s.sectors.stop - 1:#x}"]
+            if detail:
+                row += [str(s.rate), f"{s.seconds:.2f}" if s.seconds else "", str(s.channels),
+                        "" if s.loop is None else str(s.loop)]
+            if usage is not None:
+                u = usage.get(s.id, [])
+                row += [str(len(u)), ",".join(u)]
+            lines.append("\t".join(row))
+        _write(out, lines, tsv)
+        return
+
+    if "--kits" in flags:
+        kits = rom.kits()
+        lines = ["kit\tn_sounds\tsounds"] + [f"{k}\t{len(v)}\t{','.join(v)}" for k, v in kits.items()]
+        _write(out, lines, tsv)
+        return
+
+    if "--sounds" in flags:
+        sounds = rom.sounds(with_samples="--usage" in flags)
+        lines = ["sound\tn_samples\tsample_ids"] + \
+                [f"{s.name}\t{len(s.sample_ids)}\t{','.join(s.sample_ids)}" for s in sounds]
+        _write(out, lines, tsv)
+        return
+
+    c = rom.counts()
+    out(f"SR-18 sound ROM: {c['samples']} samples, {c['sounds']} sounds, {c['programs']} programs "
+        f"({c['patterns']} patterns, {c['songs']} songs). "
+        f"Use --samples / --sounds / --kits [--usage] [--detail] [--tsv FILE] for the lists.")
+
+
+def rom_sample_users(rom):
+    """sample id -> [sound names using it]."""
+    users: dict[str, list[str]] = {}
+    for s in rom.sounds(with_samples=True):
+        for sid in s.sample_ids:
+            users.setdefault(sid, []).append(s.name)
+    return users
+
+
+def _find_sample(rom, sid):
+    for s in rom.samples():
+        if s.id == sid:
+            return s
+    raise SystemExit(f"no sample {sid!r} (try: sr18 catalogue --samples)")
+
+
+def get_sample(dev, rest, out):
+    pos, _, _ = _parse(rest)
+    if len(pos) < 2:
+        raise SystemExit("usage: sr18 get-sample <id> OUT.wav")
+    sid, outpath = pos[0], pos[1]
+    rom = dev.sound_rom()
+    s, pcm = rom.sample_pcm(_find_sample(rom, sid))
+    _save_wav(outpath, s, pcm)
+    out(f"{outpath}: {s.rate} Hz, {s.channels}ch, {s.nsamples} frames"
+        f"{'' if s.loop is None else f', loop@{s.loop}'}")
+
+
+def get_sound(dev, rest, out):
+    pos, _, _ = _parse(rest)
+    if len(pos) < 2:
+        raise SystemExit("usage: sr18 get-sound <name> OUT_DIR/")
+    name, outdir = pos[0], pos[1]
+    rom = dev.sound_rom()
+    sound = next((s for s in rom.sounds(with_samples=True) if s.name == name), None)
+    if sound is None:
+        raise SystemExit(f"no sound {name!r} (try: sr18 catalogue --sounds)")
+    by_id = {s.id: s for s in rom.samples()}
+    d = pathlib.Path(outdir)
+    d.mkdir(parents=True, exist_ok=True)
+    for sid in sound.sample_ids:
+        s, pcm = rom.sample_pcm(by_id[sid])
+        _save_wav(str(d / f"{name}_{sid}.wav"), s, pcm)
+    out(f"{name}: {len(sound.sample_ids)} sample(s) -> {outdir}")
+
+
+def _save_wav(path, s, pcm):
+    smpl = smpl_chunk(s.rate, loop=(s.loop, (s.nsamples or 1) - 1)) if s.loop is not None else None
+    pathlib.Path(path).write_bytes(wav_bytes(pcm, s.rate, s.channels, 16, smpl=smpl))
+
+
+def verbs():
+    """name -> (needs_port, handler). All live, read-only (Monitor)."""
+    return {
+        "catalogue": (True, catalogue),
+        "get-sample": (True, get_sample),
+        "get-sound": (True, get_sound),
+    }

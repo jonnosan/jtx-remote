@@ -1,9 +1,12 @@
 """jtx-remote SR-18 plugin: the LSB-first F0 00 00 0E 2D 08 codec, the Monitor driver against FakeSR18
 (ping/peek/poke/call, the poke sum-check, stock-mode and refused-region behaviour), and the CLI dispatch."""
+import struct
+
 import pytest
 
 from jtxremote.core import cli
 from jtxremote.devices import sr18 as S
+from jtxremote.devices import sr18_soundrom as SR
 
 
 # ---- codec ---------------------------------------------------------------------------------------------------
@@ -217,3 +220,93 @@ def test_read_bank_returns_a_full_megabyte():
     assert len(data) == S.FLASH_BANK_BYTES
     assert data[0] == sim._norbyte(3, 0) and data[-1] == sim._norbyte(3, S.FLASH_BANK_BYTES - 1)
     assert sim._bank == 0
+
+
+# ---- sound ROM: catalogue + get over a synthetic-but-valid factory image -------------------------------------
+def _build_rom() -> bytes:
+    """A minimal valid sound ROM (bank 0): 2 samples, 1 sound using both, 1 drum kit using that sound."""
+    img = bytearray(b"\xff" * 0xA0000)
+
+    def put(off, data):
+        img[off:off + len(data)] = data
+
+    def field(addr, base):               # a TOC field holds the self-relative offset to its table base
+        put(addr, struct.pack("<I", base - addr))
+
+    # samples at base 0x81000; data out at 0x90000 / 0x90100
+    base_s, s0, s1 = 0x81000, 0x90000, 0x90100
+    field(SR.SAMPLES, base_s)
+    put(base_s, struct.pack("<I", 2))
+    put(base_s + 4 + 0 * 16, struct.pack("<II", s0 - (base_s + 4) - 0 * 16, 20) + b"aaaa0001")
+    put(base_s + 4 + 1 * 16, struct.pack("<II", s1 - (base_s + 4) - 1 * 16, 24) + b"bbbb0002")
+    put(s0, struct.pack("<IHBBI", 4, 22050, 1, 2, 0xFFFFFFFF) + bytes(range(8)))     # mono, no loop
+    put(s1, struct.pack("<IHBBI", 3, 44100, 2, 2, 1) + bytes(range(12)))             # stereo, loop@1
+
+    # one sound (multisample) using both samples
+    base_m = 0x82000
+    field(SR.MULTISAMPLES, base_m)
+    put(base_m, struct.pack("<I", 1))
+    km_at = base_m + 4 + 16
+    put(base_m + 4, struct.pack("<II", km_at - (base_m + 4), 0x124) + b"TestKik\x00")
+    km = bytearray(0x124)
+    km[0:8], km[18:26] = b"aaaa0001", b"bbbb0002"
+    put(km_at, bytes(km))
+
+    # programs: aux/bass empty, one drum kit using TestKik
+    field(0x80004, 0x83300); put(0x83300, struct.pack("<I", 0))
+    field(0x80014, 0x83400); put(0x83400, struct.pack("<I", 0))
+    base_p = 0x84000
+    field(0x80034, base_p)
+    put(base_p, struct.pack("<I", 1))
+    body_at = base_p + 4 + 16
+    put(base_p + 4, struct.pack("<II", body_at - (base_p + 4), 0x1F8) + b"Kit1\x00\x00\x00\x00")
+    body = bytearray(0x1F8)
+    body[21] = 1
+    body[24:32] = b"TestKik\x00"
+    put(body_at, bytes(body))
+
+    # patterns / songs: only their counts are read by counts()
+    field(SR.PATTERNS, 0x83000); put(0x83000, struct.pack("<I", 2))
+    field(SR.SONGS, 0x83200); put(0x83200, struct.pack("<I", 1))
+    return bytes(img)
+
+
+def test_sound_rom_decodes_samples_sounds_kits():
+    d, _ = dev(nor=_build_rom())
+    rom = d.sound_rom()
+    assert rom.counts() == {"samples": 2, "sounds": 1, "patterns": 2, "songs": 1, "programs": 1}
+
+    samples = rom.samples(detail=True)
+    assert [s.id for s in samples] == ["aaaa0001", "bbbb0002"]
+    assert (samples[0].rate, samples[0].channels, samples[0].nsamples, samples[0].loop) == (22050, 1, 4, None)
+    assert (samples[1].rate, samples[1].channels, samples[1].nsamples, samples[1].loop) == (44100, 2, 3, 1)
+    assert samples[0].sectors.start == 0x90000 // SR.SECTOR         # footprint from the record
+
+    sounds = rom.sounds()
+    assert sounds[0].name == "TestKik" and sounds[0].sample_ids == ["aaaa0001", "bbbb0002"]
+    assert rom.kits() == {"drum:Kit1": ["TestKik"]}
+
+
+def test_sound_rom_sample_pcm_and_get_sample_wav(tmp_path):
+    d, _ = dev(nor=_build_rom())
+    rom = d.sound_rom()
+    s, pcm = rom.sample_pcm(rom.samples()[0])
+    assert pcm == bytes(range(8)) and s.rate == 22050
+
+    out_wav = tmp_path / "k.wav"
+    _lines, out = collect()
+    assert cli.main(["sr18", "get-sample", "aaaa0001", str(out_wav)], device=d, out=out) == 0
+    raw = out_wav.read_bytes()
+    assert raw[:4] == b"RIFF" and b"WAVEfmt " in raw and raw.endswith(bytes(range(8)))
+
+
+def test_cli_catalogue_samples_and_sounds():
+    d, _ = dev(nor=_build_rom())
+    lines, out = collect()
+    assert cli.main(["sr18", "catalogue", "--samples", "--detail", "--usage"], device=d, out=out) == 0
+    text = "\n".join(lines)
+    assert "aaaa0001" in text and "22050" in text and "TestKik" in text   # usage names the sound
+
+    lines, out = collect()
+    assert cli.main(["sr18", "catalogue"], device=d, out=out) == 0
+    assert "2 samples, 1 sounds, 1 programs" in " ".join(lines)

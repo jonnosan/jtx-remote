@@ -262,6 +262,18 @@ class SR18(Monitor):
         banks (the sound-ROM directory is at flash 0x80000, i.e. bank 0 offset 0x80000)."""
         return self.read_flash(bank * FLASH_BANK_BYTES, FLASH_BANK_BYTES, progress=progress)
 
+    def sound_rom(self):
+        """A read-only `SoundRom` view of the factory sound ROM, backed by this unit's live `read_flash`
+        (`sr18_soundrom`). Decodes the sample / sound / kit hierarchy; never writes the device."""
+        from .sr18_soundrom import SoundRom
+        return SoundRom(self.read_flash)
+
+    @classmethod
+    def cli_verbs(cls):
+        """The SR-18-specific `jtx-remote` verbs (catalogue / get-sample / get-sound); see `sr18_cli`."""
+        from .sr18_cli import verbs
+        return verbs()
+
     # -- the per-layer MIDI channel (the one guest setting with no stock remote path at all)
     def channel(self, layer: str) -> int:
         """The receive channel of `layer` (drums/perc/bass): 0 = OMNI, 1-16."""
@@ -300,9 +312,10 @@ class FakeSR18:
 
     MON_VER, MON_SIG = 0x01, 0x4D
 
-    def __init__(self, os: str = "V2.07", unsafe: bool = False):
+    def __init__(self, os: str = "V2.07", unsafe: bool = False, nor=None):
         self.os = os
         self.unsafe = unsafe
+        self.nor = None if nor is None else bytes(nor)   # a flat NOR image (abs flash offset), else synthetic
         self.mem: dict[int, int] = {}
         self.calls: dict[int, int] = {}
         self._out: list[bytes] = []
@@ -316,6 +329,14 @@ class FakeSR18:
     def _norbyte(bank: int, off: int) -> int:
         """Deterministic fake NOR content: distinct per bank so tests can see bank switching work."""
         return (bank * 0x11 + (off & 0xFF)) & 0xFF
+
+    def _nor_read(self, bank: int, within: int, n: int) -> bytes:
+        """n bytes from the NOR: a supplied flat image (abs flash offset, 0xFF past its end), else synthetic."""
+        if self.nor is None:
+            return bytes(self._norbyte(bank, within + i) for i in range(n))
+        off = bank * FLASH_BANK_BYTES + within
+        chunk = self.nor[off:off + n]
+        return chunk + b"\xff" * (n - len(chunk))
 
     def reboot(self):
         """Model a power-cycle: RAM Setup reloads from the serial-flash copy (save_setup), else factory."""
@@ -344,7 +365,7 @@ class FakeSR18:
         elif op == PEEK and len(pl) >= 7:
             a, n = from_v7(pl[0:5]), from_v7(pl[5:7])
             if FLASH_WINDOW <= a < FLASH_WINDOW + FLASH_BANK_BYTES:      # read the latched NOR bank
-                data = bytes(self._norbyte(self._bank, a - FLASH_WINDOW + i) for i in range(n))
+                data = self._nor_read(self._bank, a - FLASH_WINDOW, n)
             else:
                 data = bytes(self.mem.get(a + i, 0) for i in range(n))
             self._reply(PEEK | REPLY, [*pl[0:7], *nibbles(data)])

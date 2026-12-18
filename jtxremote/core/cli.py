@@ -17,6 +17,12 @@ Verbs are offered per device by capability (RemotePanel / Monitor / Firmware):
     <device> call TARGET [A0] [A1]     run a routine, print r0                  (monitor, port)
     <device> flash STOCK [OUT]         build the custom image from your stock   (firmware)
     <device> flash-help                how to flash and revert                  (firmware)
+
+Some devices add their own verbs. The SR-18's read the factory sound ROM (all read-only, need a port):
+
+    sr18 catalogue [--sounds|--samples|--kits] [--usage] [--detail] [--tsv F]   list the sound ROM
+    sr18 get-sample ID OUT.wav         save a factory sample as a WAV
+    sr18 get-sound NAME OUT_DIR/       save a sound's sample(s) as WAVs
 """
 
 import argparse
@@ -117,16 +123,20 @@ def main(argv=None, device=None, out=print) -> int:
     if not a.device or not a.verb:
         ap.print_help()
         return 2
-    if a.verb not in verbs:
-        out(f"unknown verb {a.verb!r}; see --help")
-        return 2
-
     cls = registry.get(a.device) if device is None else type(device)
     if cls is None:
         out(f"unknown device {a.device!r}; known: {', '.join(registry.names())}")
         return 2
+
+    # A device may add its own verbs (e.g. `sr18 catalogue`) via cli_verbs(); they carry no capability gate.
+    for name, (nport, hnd) in (cls.cli_verbs() if hasattr(cls, "cli_verbs") else {}).items():
+        verbs[name] = (None, nport, hnd)
+
+    if a.verb not in verbs:
+        out(f"unknown verb {a.verb!r}; see --help")
+        return 2
     capability, needs_port, handler = verbs[a.verb]
-    if not issubclass(cls, capability):
+    if capability is not None and not issubclass(cls, capability):
         out(f"{a.device} does not support {a.verb} ({capability.__name__})")
         return 2
 
