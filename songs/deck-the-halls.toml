@@ -1,0 +1,17 @@
+# Kevin MacLeod, "Deck the Halls B": a sequenced arrangement of the traditional carol. CC BY 4.0, so the cut
+# samples and the built SR-18 data may be shared, with the credit below.
+
+[source]
+title = "Deck the Halls B"
+credit = '"Deck the Halls B" Kevin MacLeod (incompetech.com), Licensed under Creative Commons: By Attribution 4.0 License, http://creativecommons.org/licenses/by/4.0/'
+licence = "CC-BY-4.0"
+url = "https://incompetech.com/music/royalty-free/mp3-royaltyfree/Deck%20the%20Halls%20B.mp3"
+sha256 = "8c6bf086410083192ef3988910d116bad3d8910eab05e9500084db906e023161"
+bpm_hint = 180          # as incompetech lists it
+
+[drums]
+kick = "auto"           # an acoustic kit: the stock kick closest to the record's
+
+[variants.full]
+rate = 22050
+vocals = "none"

@@ -113,6 +113,39 @@ for ref in banklib.banks("library.iso"):                    # list presets in a 
 extra (`pip install jtx-remote[samples]`), so the CLI and the panel/monitor/firmware plugins keep **zero runtime
 dependencies**.
 
+## Songs for the SR-18 (`sr18song`)
+
+`jtxremote.songkit` turns an MP3 into a song for an Alesis SR-18: patterns and a song arranged from what the record
+plays, plus a set of new samples to upload with the custom firmware. Each part goes on its own SR-18 line, so
+MUTE plus an instrument mutes it live:
+
+| Line | Plays |
+|---|---|
+| DRUM | a stock kick (matched to the record's), and a hat and a clap cut from the drums |
+| BASS | every other hit, melody, chords and bass, as sampled hits: one custom sound per pattern, each sample on its own key (16 zones), played mono |
+| PERC | the vocal phrases, one pad each |
+
+```sh
+pip install "jtx-remote[songkit]"
+sr18song all songs/deck-the-halls.toml --dump MY_SR18_DUMP/     # fetch, grid, stock, render, qa, slots
+```
+
+| Step | What it does |
+|---|---|
+| `fetch` | Downloads the MP3, or takes yours with `--mp3`. Checks its sha256 and splits it with demucs. |
+| `grid` | Measures the record's tempo, downbeat and bar count from the kick. |
+| `stock` | Copies the stock sounds the song needs out of your own sound-ROM dump. |
+| `render` | Transcribes the drums per bar and cuts and groups the hits. Simulates the SR-18 playing the song (`demo_<variant>.wav`). Writes the upload set: samples, `manifest.tsv`, `keymaps.tsv` and `plan.json`. |
+| `qa` | Compares the render with the record: per bar, per 16th, and voice timing. |
+| `slots` | Picks the factory sample each new one overwrites, and counts the flash sectors that rewrites. |
+
+Everything song-specific is in the song file (`songs/*.toml`): the source, its licence and credit, and any
+measured value you want to pin. The files under `songs/` are free to share. "Deck the Halls B" is Kevin MacLeod's
+(incompetech.com), CC BY 4.0, so its cut samples and built data may be shared with the credit. Nothing from the
+SR-18's factory ROM is shipped: the stock sounds come from your own unit's dump. Writing to the unit is a separate,
+slow step, about 2–3 minutes for each 128 KB flash sector, and the uploaded samples overwrite factory ones. Keep
+your dump.
+
 ## Status
 
 Early (0.1). The wire protocols are proven on real hardware (see the notes repo); the CLI and the plugins are
