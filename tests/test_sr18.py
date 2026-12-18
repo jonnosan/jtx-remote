@@ -85,6 +85,30 @@ def test_call_returns_d0():
     assert d.call(0x0000F8B8) == 0x1234ABCD
 
 
+def test_channel_addresses():
+    assert S.channel_addr("drums") == 0x0042EEA4
+    assert S.channel_addr("perc") == 0x0042EEB4
+    assert S.channel_addr("bass") == 0x0042EEC4
+
+
+def test_channel_read_and_set_live():
+    d, _ = dev()
+    assert d.channels() == {"drums": 10, "perc": 10, "bass": 1}   # factory
+    d.set_channel("perc", 9)
+    assert d.channel("perc") == 9
+    d.set_channel("drums", 0)                                     # OMNI
+    assert d.channels() == {"drums": 0, "perc": 9, "bass": 1}
+
+
+def test_set_channel_rejects_out_of_range():
+    d, _ = dev()
+    for bad in (-1, 17, 99):
+        with pytest.raises(S.SR18Error):
+            d.set_channel("bass", bad)
+    with pytest.raises(KeyError):
+        S.channel_addr("lead")
+
+
 def test_monitor_error_raises():
     d, sim = dev()
 
