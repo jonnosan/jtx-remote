@@ -16,7 +16,7 @@ import struct
 from dataclasses import dataclass
 
 TOC_AT = 0x80000
-SECTOR = 0x10000            # 64 KB NOR erase sector (the write granularity)
+SECTOR = 0x20000            # 128 KB NOR erase sector = the write granularity (live CFI: 256 x 128 KB = 32 MB)
 BANK_BYTES = 0x100000       # 1 MB per bank
 NUM_BANKS = 0x20
 REC = 16                    # a table record: u32 offset, u32 length, char name[8]
