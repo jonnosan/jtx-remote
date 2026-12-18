@@ -1,11 +1,12 @@
-"""Alesis SR-18 (and the Akai XR20, same LD32 board/image) plugin, over the 1.02-M1 firmware.
+"""Alesis SR-18 (and the Akai XR20, same LD32 board/image) plugin, over our unofficial V2.07 firmware.
 
-1.02-M1 is a custom build of stock V1.02 that adds a SysEx **monitor** — the stock firmware has no read command of
-any kind. This plugin is the host side of it.
+V2.07 is an unofficial build of stock V1.02 (NOT an Alesis release) that adds a SysEx **monitor** — the stock
+firmware has no read command of any kind. Its on-screen version string reads "V2.07" to mark it. This plugin is
+the host side of it. Flashing it can brick the unit; see the write-up below.
 
 Capability now: **Monitor** — ping / peek / poke / call, over `F0 00 00 0E 2D 08 <op> … F7` (the XR20 header
 `F0 47 6E 08 …` reaches the same code; replies use the SR-18 header). A stock unit ignores command `0x08`, so
-`ping()` says whether 1.02-M1 is running. A `FakeSR18` Port is included for tests.
+`ping()` says whether V2.07 is running. A `FakeSR18` Port is included for tests.
 
 Staged for later increments (built and proven off line, not yet run on a unit): RemotePanel (key injection by
 posting the key message; screen read by peeking the LCD buffer), the remote channel-set helper (poke the Setup
@@ -13,8 +14,9 @@ struct + save), the backup trigger, and Firmware.build_image_file (fold the moni
 e6400 plugin does for EOS 4.63). `FLASH_HELP` below is the public recovery path.
 
 Numbers on the wire are 7-bit **LSB-first** (addresses 5 bytes, lengths 2); data bytes are nibble pairs, high
-nibble first. This file depends only on that wire format. The monitor and the hook will be written up at
-https://github.com/jonnosan/jtx-undocumented-midi-details.
+nibble first. This file depends only on that wire format. The monitor, the splice, the reflash-over-MIDI path and
+a patcher that builds V2.07 from your own stock image are written up at
+https://github.com/jonnosan/jtx-undocumented-midi-details/blob/main/sr18/firmware-v2.07.md.
 """
 
 from __future__ import annotations
@@ -23,7 +25,7 @@ from ..core.capabilities import Monitor
 from ..core.registry import register
 
 HDR = (0x00, 0x00, 0x0E, 0x2D)          # Alesis, product 0x2D (SR-18); replies use this
-MON_CMD = 0x08                          # the monitor command byte 1.02-M1 adds to the dispatcher
+MON_CMD = 0x08                          # the monitor command byte V2.07 adds to the dispatcher
 PING, PEEK, POKE, CALL = 0x00, 0x01, 0x02, 0x03
 REPLY, ERROR = 0x40, 0x7F               # reply op = request op | 0x40; 0x7F is an error
 MON_MAX_PEEK = 48                       # bytes per message; conservative vs the stock buffer, confirm on the unit
@@ -63,8 +65,8 @@ def channel_addr(layer: str) -> int:
     return SETUP_BASE + _CHANNEL_OFF + LAYERS[layer] * _LAYER_STRIDE
 
 FLASH_HELP = (
-    "Flash 1.02-M1 the same way as a stock SR-18 OS update, on the boot loader's path (1.02-M1 does not touch the\n"
-    "boot loader, so this still works even if M1 boots wrong):\n"
+    "Flash V2.07 the same way as a stock SR-18 OS update, on the boot loader's path (V2.07 does not touch the\n"
+    "boot loader, so this still works even if V2.07 boots wrong):\n"
     "  1. Power on holding REC. The screen shows 'Download Ready' (if it stays blank the hardware needs repair).\n"
     "  2. Send the .syx from a computer (SysEx Librarian on a Mac, MIDI-OX on Windows) over a clean USB-MIDI link\n"
     "     — not a noisy DIN run; the brick reports are corruption mid-transfer, not bad files.\n"
@@ -120,7 +122,7 @@ class SR18Error(RuntimeError):
 
 @register("sr18")
 class SR18(Monitor):
-    """Alesis SR-18 / Akai XR20 on 1.02-M1, over a Port (`send`/`recv`). Pass `port=None` for codec-only use."""
+    """Alesis SR-18 / Akai XR20 on V2.07, over a Port (`send`/`recv`). Pass `port=None` for codec-only use."""
 
     def __init__(self, port=None, reply_timeout: float = 1.0):
         self.port = port
@@ -152,7 +154,7 @@ class SR18(Monitor):
 
     # -- Monitor
     def ping(self) -> bool:
-        """Is the 1.02-M1 monitor answering? (A stock unit ignores 0x08.)"""
+        """Is the V2.07 monitor answering? (A stock unit ignores 0x08.)"""
         return self.version() is not None
 
     def version(self, timeout: float = PING_TIMEOUT):
@@ -201,7 +203,7 @@ class SR18(Monitor):
             done += len(chunk)
 
     def call(self, target: int, arg0: int = 0, arg1: int = 0) -> int:
-        """Run the routine at `target`; returns its d0. (1.02-M1 calls it with r0=r1=0; args reserved.)"""
+        """Run the routine at `target`; returns its d0. (V2.07 calls it with r0=r1=0; args reserved.)"""
         self._drain()
         self._send(CALL, v7(target, 5))
         p = self._await(CALL | REPLY)
@@ -239,15 +241,15 @@ class SR18(Monitor):
         return FLASH_HELP
 
 
-# ---- a simulated SR-18 on 1.02-M1 (a Port) for tests -------------------------------------------------------
+# ---- a simulated SR-18 on V2.07 (a Port) for tests -------------------------------------------------------
 class FakeSR18:
-    """A fake Port modelling an SR-18/XR20 on 1.02-M1: answers ping/peek/poke/call over a RAM map. `os="1.02"`
+    """A fake Port modelling an SR-18/XR20 on V2.07: answers ping/peek/poke/call over a RAM map. `os="1.02"`
     models a stock unit that ignores the monitor command. `calls[target] = value` sets what a call returns; a
     poke into a refused region (sample flash / serial flash / peripheral MMRs) is dropped unless `unsafe=True`."""
 
     MON_VER, MON_SIG = 0x01, 0x4D
 
-    def __init__(self, os: str = "1.02-M1", unsafe: bool = False):
+    def __init__(self, os: str = "V2.07", unsafe: bool = False):
         self.os = os
         self.unsafe = unsafe
         self.mem: dict[int, int] = {}
@@ -278,7 +280,7 @@ class FakeSR18:
         if p is None:
             return
         op, pl = p
-        if self.os != "1.02-M1":                 # stock: the parser rejects 0x08, nothing is sent back
+        if self.os != "V2.07":                 # stock: the parser rejects 0x08, nothing is sent back
             return
         if op == PING:
             self._reply(PING | REPLY, [self.MON_VER, self.MON_SIG])
