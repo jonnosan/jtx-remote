@@ -173,3 +173,47 @@ def test_cli_dispatch_against_the_sim():
 
     lines, out = collect()
     assert cli.main(["sr18", "bogus"], out=out) == 2
+
+
+# ---- banked NOR flash read (sound-ROM bank download) ---------------------------------------------------------
+def test_select_bank_writes_latch_and_validates_range():
+    d, sim = dev()
+    d.select_bank(5)
+    assert sim._bank == 5
+    d.select_bank(0)
+    assert sim._bank == 0
+    with pytest.raises(S.SR18Error):
+        d.select_bank(S.FLASH_NUM_BANKS)       # 32 is out of range (0..31)
+
+
+def test_read_flash_reads_the_latched_bank():
+    d, sim = dev()
+    # each bank has distinct fake content; read a little from a few banks
+    for bank in (0, 1, 7, 31):
+        got = d.read_flash(bank * S.FLASH_BANK_BYTES, 64)
+        assert got == bytes(sim._norbyte(bank, i) for i in range(64))
+    assert sim._bank == 0                       # restored to bank 0 at the end
+
+
+def test_read_flash_crosses_a_bank_boundary():
+    d, sim = dev()
+    # last 32 bytes of bank 0 + first 32 of bank 1, in one call
+    got = d.read_flash(S.FLASH_BANK_BYTES - 32, 64)
+    want = bytes(sim._norbyte(0, (S.FLASH_BANK_BYTES - 32 + i) & 0xFFFFF) for i in range(32)) \
+        + bytes(sim._norbyte(1, i) for i in range(32))
+    assert got == want
+    assert sim._bank == 0
+
+
+def test_read_flash_out_of_range_raises():
+    d, _ = dev()
+    with pytest.raises(S.SR18Error):
+        d.read_flash(S.FLASH_NUM_BANKS * S.FLASH_BANK_BYTES, 1)
+
+
+def test_read_bank_returns_a_full_megabyte():
+    d, sim = dev()
+    data = d.read_bank(3)
+    assert len(data) == S.FLASH_BANK_BYTES
+    assert data[0] == sim._norbyte(3, 0) and data[-1] == sim._norbyte(3, S.FLASH_BANK_BYTES - 1)
+    assert sim._bank == 0
