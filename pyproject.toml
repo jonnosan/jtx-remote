@@ -21,10 +21,12 @@ dependencies = []
 [project.optional-dependencies]
 rtmidi = ["python-rtmidi>=1.5"]
 samples = ["numpy>=1.21"]            # reading/writing E4B sample PCM (jtxremote.formats.e4b); the CLI core needs none
+songkit = ["numpy>=1.21", "scipy>=1.9", "librosa>=0.10", "soundfile>=0.12", "demucs>=4.0", "tomli>=2; python_version < '3.11'"]   # sr18song: an MP3 to SR-18 song data
 dev = ["pytest>=7", "numpy>=1.21"]
 
 [project.scripts]
 jtx-remote = "jtxremote.core.cli:main"
+sr18song = "jtxremote.songkit.cli:main"
 
 [project.urls]
 "Protocol notes" = "https://github.com/jonnosan/jtx-undocumented-midi-details"
