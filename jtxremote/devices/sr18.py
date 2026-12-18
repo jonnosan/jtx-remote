@@ -30,6 +30,20 @@ MON_MAX_PEEK = 48                       # bytes per message; conservative vs the
 MON_MAX_POKE = 48
 PING_TIMEOUT = 0.5                      # a stock unit never answers 0x08
 
+# The Setup struct in RAM (.bss). From the serialiser SetupToStored: base + 0x14 + layer*16 is that layer's
+# 4-byte header [channel, IN, OUT, NOTEMAP] then 12 pad notes. Reception reads these, so a poke to the channel
+# byte takes effect live. (Read from the firmware; no service manual.)
+SETUP_BASE = 0x0042EE90
+LAYERS = {"drums": 0, "perc": 1, "bass": 2}
+_LAYER_STRIDE = 16
+_CHANNEL_OFF = 0x14
+
+
+def channel_addr(layer: str) -> int:
+    if layer not in LAYERS:
+        raise KeyError(f"layer is one of {sorted(LAYERS)}")
+    return SETUP_BASE + _CHANNEL_OFF + LAYERS[layer] * _LAYER_STRIDE
+
 FLASH_HELP = (
     "Flash 1.02-M1 the same way as a stock SR-18 OS update, on the boot loader's path (1.02-M1 does not touch the\n"
     "boot loader, so this still works even if M1 boots wrong):\n"
@@ -175,6 +189,24 @@ class SR18(Monitor):
             raise SR18Error(f"no call reply from {target:#010x}")
         return from_v7(p[0:5])
 
+    # -- the per-layer MIDI channel (the one guest setting with no stock remote path at all)
+    def channel(self, layer: str) -> int:
+        """The receive channel of `layer` (drums/perc/bass): 0 = OMNI, 1-16."""
+        return self.peek(channel_addr(layer), 1)[0]
+
+    def channels(self) -> dict:
+        return {name: self.channel(name) for name in LAYERS}
+
+    def set_channel(self, layer: str, ch: int) -> None:
+        """Set `layer`'s receive channel (0 = OMNI, 1-16) **live** — it takes effect at once, because reception
+        reads the Setup struct in RAM. NOTE: it is not yet persisted, so it reverts on power-cycle; persisting it
+        (serialise + write the setup file) is a follow-up that needs the monitor's `call` to pass arguments. Set it
+        at the start of a guest session. There is no stock remote path for this at all — the channel is panel-only
+        on an unpatched unit."""
+        if not 0 <= ch <= 16:
+            raise SR18Error("channel is 0 (OMNI) .. 16")
+        self.poke(channel_addr(layer), bytes([ch]))
+
     def flash_help(self) -> str:
         return FLASH_HELP
 
@@ -193,6 +225,8 @@ class FakeSR18:
         self.mem: dict[int, int] = {}
         self.calls: dict[int, int] = {}
         self._out: list[bytes] = []
+        for name, factory in (("drums", 10), ("perc", 10), ("bass", 1)):   # factory channels
+            self.mem[channel_addr(name)] = factory
 
     # default-refused poke regions (mirrors the monitor's safety policy; see gear/sr18-patch-m1.md K5)
     @staticmethod
