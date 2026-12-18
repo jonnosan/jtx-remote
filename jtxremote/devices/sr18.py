@@ -6,7 +6,9 @@ the host side of it. Flashing it can brick the unit; see the write-up below.
 
 Capability now: **Monitor** — ping / peek / poke / call, over `F0 00 00 0E 2D 08 <op> … F7` (the XR20 header
 `F0 47 6E 08 …` reaches the same code; replies use the SR-18 header). A stock unit ignores command `0x08`, so
-`ping()` says whether V2.07 is running. A `FakeSR18` Port is included for tests.
+`ping()` says whether V2.07 is running. Built on that, `read_flash`/`read_bank`/`select_bank` download the banked
+parallel NOR (boot loader, app, and the **sound ROM** / sample banks) by wrapping peek + the `0x20100000` bank
+latch — reading is non-destructive and the latch is restored to bank 0. A `FakeSR18` Port is included for tests.
 
 Staged for later increments (built and proven off line, not yet run on a unit): RemotePanel (key injection by
 posting the key message; screen read by peeking the LCD buffer), the remote channel-set helper (poke the Setup
@@ -46,6 +48,17 @@ _CHANNEL_OFF = 0x14
 # triggers a persist with a plain `call` (no args needed). This writes persistent memory; the setup is expendable
 # (a factory reset restores it), but it is still a flash write, so persist=True is opt-in. (Read from the firmware.)
 SAVE_SETUP = 0x0000F67A
+
+# The app/boot/sound-ROM parallel NOR is memory-mapped into the Blackfin async bank at 0x20000000 in a 1 MB
+# window, and banked: a hardware latch at 0x20100000 selects which 1 MB bank is visible there. The firmware's
+# flash-address helper writes (bank << 8) to the latch; a plain byte write of [0x00, bank] does the same (the low
+# byte is always 0). 32 banks x 1 MB = the 32 MB device. Bank 0 holds the boot loader + app; the sound ROM (the
+# sample banks) is in the upper banks. Reading the NOR is non-destructive -- only the latch is written, and it is
+# restored to bank 0 afterwards. (Read from the firmware + verified on the unit.)
+FLASH_WINDOW = 0x20000000        # the 1 MB mapped NOR window
+FLASH_BANK_LATCH = 0x20100000    # write (bank << 8) here to select the visible 1 MB bank
+FLASH_BANK_BYTES = 0x100000      # 1 MB per bank
+FLASH_NUM_BANKS = 0x20           # 32 banks (the firmware asserts FLASH_BYTES = 0x2000000)
 
 # The Blackfin CORE MMRs (0xFFE00000+) -- event vectors (EVT), CEC, core timer, cache/MMU. A plain byte peek/poke
 # of this region faults the core and HALTS the firmware (scrolling an assert), so the unit needs a power cycle:
@@ -211,6 +224,44 @@ class SR18(Monitor):
             raise SR18Error(f"no call reply from {target:#010x}")
         return from_v7(p[0:5])
 
+    # -- reading the banked parallel NOR (boot loader, app, and the sound ROM / sample banks)
+    def select_bank(self, bank: int) -> None:
+        """Make NOR `bank` (0..31) visible in the 0x20000000 window by writing (bank<<8) to the latch. Reversible;
+        `read_flash`/`read_bank` restore bank 0 when done. Writing the latch is a poke but does not alter the NOR."""
+        if not 0 <= bank < FLASH_NUM_BANKS:
+            raise SR18Error(f"bank is 0..{FLASH_NUM_BANKS - 1}")
+        self.poke(FLASH_BANK_LATCH, bytes([bank << 8 & 0xFF, bank << 8 >> 8 & 0xFF]))   # (bank<<8) little-endian
+
+    def read_flash(self, flash_off: int, length: int, restore: bool = True, progress=None) -> bytes:
+        """Read `length` bytes from absolute NOR offset `flash_off` (0 .. 32 MB), switching banks as needed.
+        The NOR is memory-mapped, so each bank is read with plain `peek` of the 0x20000000 window; this wraps the
+        bank latch so a read can cross 1 MB bank boundaries. Non-destructive (only the latch is written); bank 0 is
+        restored at the end unless `restore=False`. `progress(done, length)` is called as it goes, if given."""
+        if flash_off < 0 or length < 0 or flash_off + length > FLASH_NUM_BANKS * FLASH_BANK_BYTES:
+            raise SR18Error(f"flash range {flash_off:#x}+{length} is outside 0..{FLASH_NUM_BANKS * FLASH_BANK_BYTES:#x}")
+        out = bytearray()
+        cur = None
+        try:
+            while len(out) < length:
+                off = flash_off + len(out)
+                bank, within = divmod(off, FLASH_BANK_BYTES)
+                if bank != cur:
+                    self.select_bank(bank)
+                    cur = bank
+                take = min(length - len(out), FLASH_BANK_BYTES - within)
+                out += self.peek(FLASH_WINDOW + within, take)
+                if progress:
+                    progress(len(out), length)
+        finally:
+            if restore and cur not in (None, 0):
+                self.select_bank(0)
+        return bytes(out)
+
+    def read_bank(self, bank: int, progress=None) -> bytes:
+        """Download one entire 1 MB NOR bank. `read_bank(0)` is boot loader + app; the sound ROM is in the upper
+        banks (the sound-ROM directory is at flash 0x80000, i.e. bank 0 offset 0x80000)."""
+        return self.read_flash(bank * FLASH_BANK_BYTES, FLASH_BANK_BYTES, progress=progress)
+
     # -- the per-layer MIDI channel (the one guest setting with no stock remote path at all)
     def channel(self, layer: str) -> int:
         """The receive channel of `layer` (drums/perc/bass): 0 = OMNI, 1-16."""
@@ -257,8 +308,14 @@ class FakeSR18:
         self._out: list[bytes] = []
         self._factory = {name: ch for name, ch in (("drums", 10), ("perc", 10), ("bass", 1))}
         self._stored: dict[str, int] = {}          # the "serial flash" copy written by save_setup
+        self._bank = 0                             # the currently latched NOR bank (set via 0x20100000)
         for name, ch in self._factory.items():     # factory channels in RAM at boot
             self.mem[channel_addr(name)] = ch
+
+    @staticmethod
+    def _norbyte(bank: int, off: int) -> int:
+        """Deterministic fake NOR content: distinct per bank so tests can see bank switching work."""
+        return (bank * 0x11 + (off & 0xFF)) & 0xFF
 
     def reboot(self):
         """Model a power-cycle: RAM Setup reloads from the serial-flash copy (save_setup), else factory."""
@@ -286,12 +343,17 @@ class FakeSR18:
             self._reply(PING | REPLY, [self.MON_VER, self.MON_SIG])
         elif op == PEEK and len(pl) >= 7:
             a, n = from_v7(pl[0:5]), from_v7(pl[5:7])
-            data = bytes(self.mem.get(a + i, 0) for i in range(n))
+            if FLASH_WINDOW <= a < FLASH_WINDOW + FLASH_BANK_BYTES:      # read the latched NOR bank
+                data = bytes(self._norbyte(self._bank, a - FLASH_WINDOW + i) for i in range(n))
+            else:
+                data = bytes(self.mem.get(a + i, 0) for i in range(n))
             self._reply(PEEK | REPLY, [*pl[0:7], *nibbles(data)])
         elif op == POKE and len(pl) >= 7:
             a, n = from_v7(pl[0:5]), from_v7(pl[5:7])
             data = from_nibbles(pl[7:7 + 2 * n])
-            if self.unsafe or not any(self._refused(a + i) for i in range(len(data))):
+            if a == FLASH_BANK_LATCH:                                   # select the visible NOR bank (bank<<8)
+                self._bank = int.from_bytes(data[:2], "little") >> 8
+            elif self.unsafe or not any(self._refused(a + i) for i in range(len(data))):
                 for i, b in enumerate(data):
                     self.mem[a + i] = b
             self._reply(POKE | REPLY, [*pl[0:5], sum(data) & 0x7F])
