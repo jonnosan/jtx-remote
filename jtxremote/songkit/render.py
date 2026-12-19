@@ -628,7 +628,9 @@ def run(cfg, work: pathlib.Path, stock: pathlib.Path, only=None):
             for i, h in enumerate(hits):
                 if h in in_seg:
                     nxt = hits[i + 1]["pos"] if i + 1 < len(hits) else h["pos"] + 4
-                    tick = max(0, round((h["pos"] - p0) * 96)) + DELAY["synth"]
+                    # a hit just before the pattern's end can round (with its delay) past it: the unit refuses an
+                    # event outside the pattern, so it is clamped to the last tick (at most 2 ticks early)
+                    tick = min(max(0, round((h["pos"] - p0) * 96)) + DELAY["synth"], n * 96 - 1)
                     bs.append([tick, keyof[h["g"]], max(1, round(127 * h["vel"])), max(1, round((nxt - h["pos"]) * 96))])
             pads = sorted({sid for pos, sid, _, _ in vset if p0 <= pos < p0 + n})
             for pos, sid, dur, vid in sorted(vset):
