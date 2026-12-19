@@ -28,6 +28,7 @@ A plugin per device declares which of three capabilities the unit exposes:
 | `pyramid` | ✓ | ✓ | ✓ | Squarp Pyramid (MK1), via the **PyraOS 4.03-M1** patch. Encoder *turns* can't be injected; the SD-write tee isn't exposed |
 | `orbit9090` | ✓ | | | E-mu Orbit 9090 (V2), its **stock** front panel (6 switches + a 2×16 character screen with a cursor and LEDs). No `map` (it has no screen-event tee); the data wheel is the `down`/`up` keys |
 | `e6400` | ✓ | ✓ | ✓ | E-mu E6400 and its Classic E4 siblings. Panel (press keys, read the 240×64 screen, `map` the unit's own key presses) on **stock EOS 4.62** — E-mu's [PEPtalk](https://github.com/jonnosan/jtx-undocumented-midi-details/tree/main/e6400) protocol, prior art credited there; the monitor on **EOS 4.63** (`flash` builds that image from your stock 4.62 floppy). No `chord` (the panel has no key-combination surface) |
+| `dsp1000p` | | ✓ | ✓ | Behringer DSP1000P (Virtualizer Pro), via our **firmware 2.0** (an EPROM swap: `flash` builds the image to burn from *your own* REV 1.0a read, D3/D4-exchanged for the board, `--27c512` for a doubled 64 KB image). Monitor over IRAM, code, the EEPROM and the DSP's coefficients (flat addresses `space << 16 \| addr`); `status` (version, tempo, sync page, effect), `meters` (the 2.0 meter stream). 2.0 itself adds tempo sync, synced LFOs, freeze, tap tempo: see the write-up |
 | `sr18` | | ✓ | | Alesis SR-18 (and the shared-board Akai XR20), via the **1.02-M1** monitor patch (ping/peek/poke/call). Adds a remote per-layer MIDI-channel set the stock unit has no path to (`channel`/`set_channel`, `--persist`/`save_setup` writing the serial-flash setup), and **reads the factory sound ROM** — `read_bank`/`read_flash` plus `catalogue`/`get-sample`/`get-sound`, which decode the 32 MB banked NOR into samples, sounds and kits and export a sample as WAV. Built from the firmware image and our own RE. RemotePanel (key inject + screen read) and a Firmware capability (reflash-over-MIDI + watchdog self-reboot, both proven on hardware) are next to fold in |
 
 More to come. (The E6400 was previously the standalone
@@ -58,6 +59,12 @@ jtx-remote --port "Pyramid" pyramid peek 0x0809b000 16
 jtx-remote --port "Pyramid" pyramid map --seconds 60      # press controls; prints each code
 
 # Alesis SR-18 (needs the V2.07 monitor patch — see Firmware) — read the factory sound ROM
+# Behringer DSP1000P on firmware 2.0 (build it from your stock EPROM read, burn it, fit it)
+jtx-remote dsp1000p flash stock-rev1.0a.bin dsp1000p-2.0.bin       # add --27c512 for a doubled 64 KB image
+jtx-remote --port "DSP1000P" dsp1000p status                     # version, tempo, sync page, effect
+jtx-remote --port "DSP1000P" dsp1000p peek 0x300B0 4             # DSP coefficient word 0x2C
+jtx-remote --port "DSP1000P" dsp1000p meters 5                   # the L/R meters for 5 s
+
 jtx-remote --port "SR-18" sr18 catalogue                      # counts of samples / sounds / kits
 jtx-remote --port "SR-18" sr18 catalogue --samples --detail   # every sample: rate, length, loop, 64 KB footprint
 jtx-remote --port "SR-18" sr18 catalogue --kits --usage       # each kit's sounds; which sounds use each sample
