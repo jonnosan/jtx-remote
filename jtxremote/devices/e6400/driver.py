@@ -222,6 +222,40 @@ class E6400(RemotePanel, Monitor, Firmware):
     def format_event(self, code, down) -> str:
         return f"key=0x{code:02x} {p.KEY_NAMES.get(code, code)} {'down' if down else 'up'}"
 
+    # ---- draw to the LCD (PEPtalk graphics command 0x30) ----------------------------------------------------
+    def _gfx(self, body, lock: bool) -> None:
+        """Send one 0x30 graphics body (opening a panel session first), optionally bracketed by a screen
+        lock/unlock. A draw is transient screen state: it stays until the OS repaints the LCD (a mode change, or
+        `press('master')`). Only canvas 1 (the live LCD) is shown."""
+        self._ensure_open()
+        if lock:
+            self.send(self.panel_msg(*p.gfx_lock(p.LIVE_CANVAS, True)))
+        self.send(self.panel_msg(*body))
+        if lock:
+            self.send(self.panel_msg(*p.gfx_lock(p.LIVE_CANVAS, False)))
+
+    def draw_rect(self, x0, y0, x1, y1, fill: bool = True, canvas: int = p.LIVE_CANVAS, lock: bool = False) -> None:
+        """Draw a filled (fill=True) or outlined rectangle from (x0,y0) to (x1,y1). The LCD is 240x64."""
+        self._gfx(p.gfx_rect(canvas, p.DRAW_FILL if fill else p.DRAW_PEN, x0, y0, x1, y1), lock)
+
+    def draw_text(self, x, y, text, canvas: int = p.LIVE_CANVAS, lock: bool = False) -> None:
+        """Draw `text` at (x,y) in the default font (setting a font first can blank it, so this leaves it alone)."""
+        self._gfx(p.gfx_string(canvas, x, y, text), lock)
+
+    def draw_bitmap(self, x, y, data, canvas: int = p.LIVE_CANVAS, lock: bool = False) -> None:
+        """Draw an inline 16x16 (32 bytes) or 32x32 (128 bytes) 1-bpp bitmap at (x,y)."""
+        self._gfx(p.gfx_bitmap(canvas, x, y, bytes(data)), lock)
+
+    def clear_screen(self, canvas: int = p.LIVE_CANVAS, lock: bool = False) -> None:
+        """Erase the whole LCD (fill it with the background pattern)."""
+        self._gfx(p.gfx_rect(canvas, p.DRAW_ERASE, 0, 0, p.SCREEN_W - 1, p.SCREEN_H - 1), lock)
+
+    @classmethod
+    def cli_verbs(cls):
+        """The E6400-specific `jtx-remote` verbs (`draw`); see `draw_cli`."""
+        from .draw_cli import verbs
+        return verbs()
+
     # ---- editor protocol (product 0x21) ---------------------------------------------------------------------
     def set(self, pid: int, value: int) -> None:
         self.send(bytes(p.param_set(self.device, pid, value)))

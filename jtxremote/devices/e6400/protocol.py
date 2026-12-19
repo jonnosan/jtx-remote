@@ -72,6 +72,60 @@ def mmc(device, cmd):
 
 MMC_STOP, MMC_PLAY, MMC_RECORD, MMC_RECORD_EXIT = 0x01, 0x02, 0x06, 0x07
 
+
+# ---- PEPtalk "Graphics Command" (0x30): draw to the LCD through the firmware canvas API.
+# Body form: `0x30 <sub-command> <args…>`, the sub-command and every argument a 14-bit value (u14, low byte first).
+# Most sub-commands take a leading canvas id; the live 240x64 LCD is canvas 1 (0 and 2-4 draw nothing visible). A
+# draw is transient screen state — it stays until the OS repaints the LCD. Confirmed on a unit (EOS 4.63,
+# 19 Dec 2026): fill/outline rectangle (0x03), string (0x0C, in the default font), inline 16x16/32x32 bitmaps
+# (0x16/0x07). The fuller sub-command set is from Ray Bellis's updated SMDIPepTalk spec; see the public write-up
+# https://github.com/jonnosan/jtx-undocumented-midi-details/tree/main/e6400 ("Graphics commands").
+GFX = 0x30
+GFX_RECT, GFX_STRING, GFX_LOCK, GFX_NEW_CANVAS = 0x03, 0x0C, 0x10, 0x11
+GFX_BITMAP16, GFX_BITMAP32 = 0x16, 0x07          # inline 1-bpp bitmaps: 16x16 (32 bytes) / 32x32 (128 bytes)
+DRAW_ERASE, DRAW_PEN, DRAW_FILL = 0, 1, 2        # rectangle mode: erase (background) / outline (pen) / fill
+LIVE_CANVAS = 1                                  # the only canvas (of 0-4) shown on the LCD
+SCREEN_W, SCREEN_H = 240, 64
+BITMAP_BYTES = {GFX_BITMAP16: 32, GFX_BITMAP32: 128}
+
+
+def gfx(cmd, *params):
+    """A 0x30 graphics-command body (`0x30 cmd params…`), the command word then each param as a 14-bit value."""
+    body = [GFX, *u14(cmd)]
+    for v in params:
+        body += u14(v)
+    return body
+
+
+def gfx_rect(canvas, mode, x0, y0, x1, y1):
+    """A rectangle on `canvas`: mode DRAW_ERASE / DRAW_PEN (outline) / DRAW_FILL, corners (x0,y0)-(x1,y1)."""
+    return gfx(GFX_RECT, canvas, mode, x0, y0, x1, y1)
+
+
+def gfx_string(canvas, x, y, text):
+    """A NUL-terminated string at (x,y) on `canvas`, in the canvas's current (default) font."""
+    body = [GFX, *u14(GFX_STRING), *u14(canvas), *u14(x), *u14(y)]
+    for ch in str(text):
+        body += u14(ord(ch))
+    return body + u14(0)
+
+
+def gfx_bitmap(canvas, x, y, data):
+    """An inline 16x16 (32 bytes) or 32x32 (128 bytes) 1-bpp bitmap at (x,y) on `canvas`, bits MSB-first, by row."""
+    side_cmd = {32: GFX_BITMAP16, 128: GFX_BITMAP32}.get(len(data))
+    if side_cmd is None:
+        raise E6400Error(f"a bitmap is 32 bytes (16x16) or 128 bytes (32x32), not {len(data)}")
+    body = [GFX, *u14(side_cmd), *u14(canvas), *u14(x), *u14(y), *u14(0)]       # 0 = inline data follows
+    for b in data:
+        body += u14(b & 0xFF)
+    return body
+
+
+def gfx_lock(screen, lock):
+    """Lock (lock=True) or unlock a screen for a tear-free multi-command update. Optional for a single draw."""
+    return gfx(GFX_LOCK, screen, 1 if lock else 0)
+
+
 # ---- editor commands (the byte after 55)
 C_PARAM, C_PARAM_REQUEST = 0x01, 0x02
 C_PRESET_NAME, C_SAMPLE_NAME = 0x05, 0x09   # `cmd nL nH <16 ASCII>`; cmd + 1 asks for it, answered in this form

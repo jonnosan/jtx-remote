@@ -25,6 +25,14 @@ Some devices add their own verbs. The SR-18's read the factory sound ROM (all re
     sr18 get-sound NAME OUT_DIR/       save a sound's sample(s) as WAVs
     sr18 build-recovery DUMP ADDR OUT.syx   build a boot-loader download to rebuild a 128 KB sound-ROM sector
     sr18 send-recovery RECOVERY.syx    stream a recovery download to a unit held in "Download Ready" (hold REC)
+
+The E6400 adds `draw`, which paints the live 240x64 LCD over PEPtalk's 0x30 graphics command (transient; the next
+screen repaint clears it). It needs a port:
+
+    e6400 draw rect X0 Y0 X1 Y1 [--outline]   a filled (or outlined) rectangle
+    e6400 draw text X Y WORDS...              a string in the default font
+    e6400 draw bitmap X Y HEX                 an inline 16x16 (64 hex) or 32x32 (256 hex) bitmap
+    e6400 draw clear                          erase the LCD
 """
 
 import argparse

@@ -120,6 +120,83 @@ def test_capture_keys_reads_the_units_own_presses():
     assert d.capture_keys(0.1) == [(89, 1)]
 
 
+# ---- draw to the LCD (PEPtalk graphics command 0x30) ---------------------------------------------------------
+def test_draw_rect_wire_bytes_match_the_unit():
+    # the exact fill proven on our unit (EOS 4.63): canvas 1, mode 2 (DRAW_FILL), (80,20)-(160,44).
+    d, _ = dev()
+    d.draw_rect(80, 20, 160, 44, fill=True)
+    assert list(d.log[-1]) == [0xF0, 0x18, 0x7F, 0, 0, 0x30, *E.u14(0x03),
+                               *E.u14(1), *E.u14(2), *E.u14(80), *E.u14(20), *E.u14(160), *E.u14(44), 0xF7]
+
+
+def test_draw_rect_fills_canvas_1_only():
+    d, sim = dev()
+    d.draw_rect(10, 20, 40, 30, fill=True, canvas=1)
+    assert sim.screen[20][10] == 1 and sim.screen[30][40] == 1 and sim.screen[25][25] == 1
+    before = [row[:] for row in sim.screen]
+    d.draw_rect(100, 5, 110, 15, fill=True, canvas=2)       # not a live canvas
+    assert sim.screen == before
+
+
+def test_draw_rect_outline_is_border_only():
+    d, sim = dev()
+    d.draw_rect(10, 10, 20, 20, fill=False)
+    assert sim.screen[10][15] == sim.screen[20][15] == 1    # top/bottom edges
+    assert sim.screen[15][10] == sim.screen[15][20] == 1    # left/right edges
+    assert sim.screen[15][15] == 0                          # interior untouched
+
+
+def test_draw_text_renders_and_uses_no_font_command():
+    d, sim = dev()
+    d.draw_text(70, 28, "JTX")
+    body = d.log[-1]
+    assert list(body[5:8]) == [0x30, *E.u14(0x0C)]          # 0x0C string, with no preceding 0x0B font set
+    assert list(body[-3:]) == [*E.u14(0), 0xF7]             # NUL-terminated
+    assert sim.screen[30][80] == 1                          # the glyph block landed on canvas 1
+
+
+def test_draw_bitmap_blits_16x16_and_rejects_bad_size():
+    d, sim = dev()
+    d.draw_bitmap(100, 20, bytes([0xFF] * 32))             # 16x16 all-on
+    assert all(sim.screen[20 + r][100 + c] == 1 for r in range(16) for c in range(16))
+    with pytest.raises(E.E6400Error):
+        d.draw_bitmap(0, 0, bytes([0xFF] * 10))
+
+
+def test_clear_screen_erases_the_lcd():
+    d, sim = dev()
+    for row in sim.screen:
+        for x in range(E.FakeE64.SCREEN_W):
+            row[x] = 1
+    d.clear_screen()
+    assert not any(px for row in sim.screen for px in row)
+
+
+def test_draw_lock_brackets_the_draw():
+    d, _ = dev()
+    d.draw_rect(0, 0, 5, 5, lock=True)
+    forms = [list(m[5:8]) for m in d.log if len(m) > 7 and m[5] in (0x30,)]
+    assert forms[0] == [0x30, *E.u14(0x10)]                 # lock first
+    assert forms[1] == [0x30, *E.u14(0x03)]                 # then the rectangle
+    assert forms[-1] == [0x30, *E.u14(0x10)]                # unlock last
+
+
+def test_cli_draw_rect_shows_through_the_sim():
+    d, sim = dev()
+    lines, out = collect()
+    assert cli.main(["e6400", "draw", "rect", "10", "20", "40", "30"], device=d, out=out) == 0
+    assert "filled rectangle" in lines[0]
+    assert sim.screen[25][25] == 1
+    assert d._session_open is False                          # the CLI closed the session it opened
+
+
+def test_cli_draw_on_dead_canvas_warns():
+    d, _ = dev()
+    lines, out = collect()
+    assert cli.main(["e6400", "draw", "clear", "--canvas", "2"], device=d, out=out) == 0
+    assert any("nothing visible" in ln for ln in lines)
+
+
 # ---- firmware ------------------------------------------------------------------------------------------------
 def test_firmware_constants_and_refusal():
     assert len(fw.REGION) == 0x200 and len(fw.PATCHES) == 8

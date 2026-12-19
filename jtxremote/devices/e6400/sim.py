@@ -10,9 +10,18 @@ from typing import ClassVar
 
 from .protocol import (
     C_MONITOR,
+    DRAW_ERASE,
+    DRAW_FILL,
+    DRAW_PEN,
     E6400_MODEL,
     EDITOR,
     EMU,
+    GFX,
+    GFX_BITMAP16,
+    GFX_BITMAP32,
+    GFX_RECT,
+    GFX_STRING,
+    LIVE_CANVAS,
     MON_CALL,
     MON_ERROR,
     MON_GATES,
@@ -111,7 +120,53 @@ class FakeE64:
             self.session_open = False
         elif cmd == PANEL_SCREEN and self.session_open:
             self._reply([0xF0, EMU, PANEL, dd, ss, PANEL_SCREEN_REPLY, *encode_screen(self.screen), 0xF7])
+        elif cmd == GFX:
+            self._graphics(m)                  # draws into self.screen; no reply (as on the unit)
         # PANEL_KEY injections get no reply (as on the unit)
+
+    # -- the 0x30 graphics command: render onto the framebuffer (canvas 1 only, like the unit). Rectangles are
+    # exact; the string is a stand-in glyph block (enough to confirm a draw landed), and the bitmap unpacks the
+    # inline bits. Other canvases change nothing (only canvas 1 is live).
+    def _graphics(self, m) -> None:
+        rest = m[6:-1]
+        words = [rest[i] | (rest[i + 1] << 7 if i + 1 < len(rest) else 0) for i in range(0, len(rest), 2)]
+        if not words:
+            return
+        sub, args = words[0], words[1:]
+        if sub == GFX_RECT and len(args) >= 6:
+            canvas, mode, x0, y0, x1, y1 = args[:6]
+            if canvas == LIVE_CANVAS:
+                self._rect(mode, x0, y0, x1, y1)
+        elif sub == GFX_STRING and len(args) >= 3:
+            canvas, x, y = args[:3]
+            text = args[3:]
+            while text and text[-1] == 0:
+                text = text[:-1]
+            if canvas == LIVE_CANVAS and text:
+                self._rect(DRAW_FILL, x, y, x + 6 * len(text) - 1, y + 7)   # a glyph-sized block per character
+        elif sub in (GFX_BITMAP16, GFX_BITMAP32) and len(args) >= 4:
+            canvas, x, y, index = args[:4]
+            side = 16 if sub == GFX_BITMAP16 else 32
+            if canvas == LIVE_CANVAS and index == 0:
+                self._blit(x, y, side, args[4:])
+        # GFX_LOCK (0x10) / GFX_NEW_CANVAS (0x11): no visible effect in the model
+
+    def _rect(self, mode, x0, y0, x1, y1) -> None:
+        x0, x1 = sorted((x0, x1))
+        y0, y1 = sorted((y0, y1))
+        val = 0 if mode == DRAW_ERASE else 1
+        for yy in range(max(0, y0), min(self.SCREEN_H, y1 + 1)):
+            for xx in range(max(0, x0), min(self.SCREEN_W, x1 + 1)):
+                if mode == DRAW_PEN and not (xx in (x0, x1) or yy in (y0, y1)):
+                    continue                                   # outline: border pixels only
+                self.screen[yy][xx] = val
+
+    def _blit(self, x, y, side, data) -> None:
+        for bit in range(side * side):
+            byte = data[bit // 8] if bit // 8 < len(data) else 0
+            yy, xx = y + bit // side, x + bit % side
+            if 0 <= yy < self.SCREEN_H and 0 <= xx < self.SCREEN_W:
+                self.screen[yy][xx] = (byte >> (7 - bit % 8)) & 1
 
     # -- the 4.63 monitor (checked in the order the 4.63 code checks it; ln counts from the 55, F7 included)
     def _monitor(self, m) -> list:
