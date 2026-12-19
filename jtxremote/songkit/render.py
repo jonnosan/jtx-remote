@@ -373,6 +373,39 @@ def run(cfg, work: pathlib.Path, stock: pathlib.Path, only=None):
         ox, osr = sf.read(stock / f"{OHAT}.wav", always_2d=True)
         ohat_x = (ox.mean(1), osr)
     CHOKE_HAT = bool(cfg["drums"].get("choke", True))
+
+    # --- closed-hat ring per 4-bar section (opt-in, [drums] hat_ring = true): the record's offbeat closed hats' averaged,
+    # 10 ms-smoothed ring (ms to -20 dB above 7 kHz, stopping at the next hit), written per pattern as
+    # "hat_ring_ms" so the device builder can set the hat pad's decay. (Pump Up The Jam: 45-56 ms in the tight main
+    # sections, 75-85 ms in the intro, against ~80-90 ms for the one cut sample. 20 Dec 2026.)
+    HAT_RING = {}
+    if cfg["drums"].get("hat_ring"):
+        HR = hp(L_full["drums"], 7000)
+        fr = SR0 // 1000
+        for sec in range(0, NBARS // 4 + 1):
+            envs = []
+            for b in range(sec * 4, min(sec * 4 + 4, NBARS)):
+                for s_ in range(2, 16, 4):      # the offbeat closed hats only: the downbeat rings on with the kick
+                    if not drum["hat"][b, s_]:  # and shakers, and the 16th after an open hat is the open hat ringing
+                        continue
+                    a = max(0, int((t_of(b, s_) - 0.01) * SR0))
+                    w = np.abs(HR[a:a + int(0.04 * SR0)])
+                    if not len(w) or w.max() <= 0:
+                        continue
+                    p_ = a + int(np.argmax(w))
+                    seg = np.abs(HR[p_:p_ + 150 * fr])
+                    if len(seg) == 150 * fr:
+                        e = seg.reshape(150, fr).max(1)
+                        envs.append(e / (e[0] + 1e-12))
+            if len(envs) >= 8:
+                m_ = np.convolve(np.mean(envs, 0), np.ones(10) / 10, mode="same")
+                db = 20 * np.log10(m_ / (m_[:5].max() + 1e-12) + 1e-9)
+                HAT_RING[sec], lo = 150, 0.0
+                for i, v in enumerate(db):
+                    lo = min(lo, v)
+                    if v < -20 or (i > 60 and v > lo + 6):
+                        HAT_RING[sec] = i
+                        break
     cc = cfg["drums"]["clap"]
     if cc == "auto":    # the clap with the least kick under it
         cand = [(b, s) for b in range(NBARS) for s in (4, 12) if drum["clap"][b, s]][:32]
@@ -688,7 +721,9 @@ def run(cfg, work: pathlib.Path, stock: pathlib.Path, only=None):
                 if drum["kick"][b, s]:
                     play(DT["kick"], kick16, kr, t + (DELAY["kick"] + gtick("kick", b, s)) * TICK, drum["kick"][b, s])
                 if drum["hat"][b, s]:
-                    play(DT["hat"], hat16, R22, t + (DELAY["hat"] + gtick("hat", b, s)) * TICK, drum["hat"][b, s])
+                    rg = HAT_RING.get(b // 4)       # a tight section: the device shortens the pad (decay); so here
+                    play(DT["hat"], hat16, R22, t + (DELAY["hat"] + gtick("hat", b, s)) * TICK, drum["hat"][b, s],
+                         cut=(rg * 1.25 / 1000) if rg and rg < 75 else None)
                 if drum["clap"][b, s] and clap16 is not None:
                     play(DT["clap"], clap16, R22, t + (DELAY["clap"] + gtick("clap", b, s)) * TICK, drum["clap"][b, s])
                 if drum["ohat"][b, s] and ohat16 is not None:
@@ -769,7 +804,9 @@ def run(cfg, work: pathlib.Path, stock: pathlib.Path, only=None):
                     for pi2, (o2, _) in enumerate(v16[sid]):
                         pc.append([round((pos - p0) * 96 + o2 * BPM0 / BPM / (60 / BPM) * 96) + DELAY["vocals"],
                                    f"vox_{sid}_{pi2}.wav"])
-            plan["patterns"].append({"first_bar": b0 + 1, "bars": nb,
+            plan["patterns"].append({**({"hat_ring_ms": int(np.median([HAT_RING[x] for x in range(b0 // 4, (b0 + nb - 1) // 4 + 1) if x in HAT_RING]))}
+                                        if any(x in HAT_RING for x in range(b0 // 4, (b0 + nb - 1) // 4 + 1)) else {}),
+                                     "first_bar": b0 + 1, "bars": nb,
                                      "bass_keymap": [f"bass_{g:03d}.wav" for g in gs_],
                                      "drum_events": dr, "bass_events": bs, "perc_events": pc,
                                      "perc_pads": sorted({e[1] for e in pc})})
