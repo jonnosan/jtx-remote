@@ -28,6 +28,14 @@ Some devices add their own verbs. The SR-18's read the factory sound ROM (all re
     sr18 firmware-build STOCK.syx OUT.syx   the V2.07 monitor firmware from your own stock 1.02 update (offline)
     sr18 firmware-send FILE.syx        send stock 1.02 or V2.07 to a unit in "Download Ready" (hold REC)
 
+On V2.07 the SR-18 also takes a song from `sr18song build` and plays it, with nobody at the unit (port):
+
+    sr18 install BUILD_DIR --dump DIR [--go]   the song's samples and keymaps into the sound ROM
+    sr18 restore RESTORE.syx [--go]    the song's patterns, Drum Sets and song into the user memory
+    sr18 factory-rom --dump DIR [--go] compare the sound ROM with the dump; --go puts it back
+    sr18 play [--pattern] | stop       the song (or pattern) from the top, on the unit's tempo
+    sr18 screen | press KEY            read the screen; press SONG, STOP, DRUMSET, ...
+
 The E6400 adds `draw`, which paints the live 240x64 LCD over PEPtalk's 0x30 graphics command (transient; the next
 screen repaint clears it). It needs a port:
 
@@ -156,7 +164,7 @@ def main(argv=None, device=None, out=print) -> int:
     port = None
     if device is not None:
         dev = device
-    elif needs_port:
+    elif needs_port or (a.port and needs_port is None):
         if not a.port:
             out(f"{a.verb} needs a MIDI port: pass --port NAME (jtx-remote --list-ports to see them)")
             return 2

@@ -1,0 +1,193 @@
+"""sr18_writer against a fake unit that runs the RAM stub's ops in Python (NOR, RAM, serial flash, bank latch),
+and checks the rules found on the unit: the stub is loaded before it is called, never more than RUN pokes
+without a call, and nothing written below the sound ROM."""
+import struct
+
+import pytest
+
+from jtxremote.devices import sr18_writer as W
+from jtxremote.formats import sr18file as f
+
+SECTOR = W.SECTOR
+NOR_SIZE = W.SOUNDROM_LO + 3 * SECTOR
+
+
+class Fake:
+    def __init__(self, nor=None):
+        self.reply_timeout = 1.0
+        self.ram = bytearray(0x500000)
+        self.nor = bytearray(nor) if nor is not None else bytearray(b"\xff" * NOR_SIZE)
+        self.sf = bytearray(b"\x11" * 0x100000)
+        self.bank = 0
+        self.run = 0
+        self.fn_calls = []
+        self.ram[W.FILESYS_PTR:W.FILESYS_PTR + 4] = struct.pack("<I", 0x430000)
+        self.ram[0x430004:0x430008] = struct.pack("<I", 0x100000 // 64)
+        self.ram[W.CUR_PLAYER:W.CUR_PLAYER + 4] = struct.pack("<I", 1)
+        self.ram[W.SONG_MGR:W.SONG_MGR + 4] = struct.pack("<I", 2)
+        self.ram[W.SCREEN:W.SCREEN + 6] = b"Rock 1"
+
+    def version(self):
+        return (7, 1)
+
+    def select_bank(self, b):
+        self.poke(0x20100000 - 0x100000 + 0x0FFFF0, b"")    # counts as a poke, like the latch write
+        self.bank = b
+
+    def _mem(self, addr, n):
+        if addr >= W.WINDOW:
+            o = self.bank * W.BANK + addr - W.WINDOW
+            return self.nor, o
+        return self.ram, addr
+
+    def peek(self, addr, n):
+        m, o = self._mem(addr, n)
+        return bytes(m[o:o + n])
+
+    def poke(self, addr, data):
+        self.run += 1
+        assert self.run <= W.RUN, "more than RUN pokes without a call"
+        if data:
+            self.ram[addr:addr + len(data)] = data
+
+    def call(self, target):
+        self.run = 0
+        assert target == W.FW_CODE and self.ram[W.FW_CODE:W.FW_CODE + len(W.FLASHWRITE)] == W.FLASHWRITE
+        code, off, src, n = struct.unpack("<IIII", self.ram[W.FW_PARAMS:W.FW_PARAMS + 16])
+        base = self.bank * W.BANK + off
+        if code in (W.OP_ERASE, W.OP_PROGRAM_BUF, W.OP_COPY):
+            assert base >= W.SOUNDROM_LO
+        if code == W.OP_ERASE:
+            self.nor[base:base + SECTOR] = b"\xff" * SECTOR
+        elif code == W.OP_PROGRAM_BUF:
+            self.nor[base:base + n] = bytes(a & b for a, b in zip(self.nor[base:base + n], self.ram[src:src + n]))
+        elif code == W.OP_COPY:
+            self.ram[src:src + n] = self.nor[base:base + n]
+        elif code == W.OP_HASH:
+            return W.hash16(self.peek(src, n))
+        elif code == W.OP_SF_WRITE:
+            if n & W.FILL:
+                n &= ~W.FILL
+                self.sf[off:off + n] = bytes(self.ram[src:src + W.SF_PAGE]) * (n // W.SF_PAGE)
+            else:
+                self.sf[off:off + n] = self.ram[src:src + n]
+        elif code == W.OP_SF_READ:
+            self.ram[src:src + n] = self.sf[off:off + n]
+        elif code == W.OP_CALL:
+            self.fn_calls.append((off, src, n))
+            if off == W.START:
+                self.ram[W.RUNNING] = 1
+            elif off == W.STOP:
+                self.ram[W.RUNNING] = 0
+            elif off == W.BROADCAST and src == W.KEY_DOWN and n == W.KEYS["SONG"]:
+                self.ram[W.CUR_PLAYER:W.CUR_PLAYER + 4] = self.ram[W.SONG_MGR:W.SONG_MGR + 4]
+        return 0
+
+
+def _dump():
+    d = bytearray(b"\xff" * NOR_SIZE)
+    for i in range(W.SOUNDROM_LO, NOR_SIZE, 97):
+        d[i] = i & 0xFF
+    return bytes(d)
+
+
+class Reader:
+    def __init__(self, data):
+        self.data = data
+
+    def read(self, off, n):
+        return self.data[off:off + n]
+
+
+def test_rmw_sector_writes_only_and_exactly_the_target():
+    dump = _dump()
+    u = Fake(dump)
+    W.load_writer(u)
+    s = W.SOUNDROM_LO + SECTOR
+    sect = bytearray(dump[s:s + SECTOR])
+    sect[1000:1100] = bytes(range(100))
+    W.rmw_sector(u, s, bytes(sect), dump[s:s + SECTOR], log=lambda *_: None)
+    assert bytes(u.nor[s:s + SECTOR]) == bytes(sect)
+    assert u.nor[:s] == dump[:s] and u.nor[s + SECTOR:] == dump[s + SECTOR:]
+
+
+def test_rmw_refuses_a_wrong_base_and_erases_nothing():
+    dump = _dump()
+    u = Fake(dump)
+    W.load_writer(u)
+    s = W.SOUNDROM_LO
+    with pytest.raises(W.WriteError, match="Nothing erased"):
+        W.rmw_sector(u, s, bytes(SECTOR), bytes(SECTOR), log=lambda *_: None)
+    assert bytes(u.nor) == dump
+
+
+def test_rmw_refuses_below_the_sound_rom():
+    with pytest.raises(W.WriteError, match="refused"):
+        W.rmw_sector(Fake(), 0x60000, bytes(SECTOR), bytes(SECTOR))
+
+
+def test_install_writes_the_plan_and_puts_an_earlier_song_back(monkeypatch):
+    dump = _dump()
+    live = bytearray(dump)
+    old = W.SOUNDROM_LO + 2 * SECTOR
+    live[old + 5] ^= 0xFF                               # an earlier song's sector
+    new = W.SOUNDROM_LO + SECTOR
+    target = bytearray(dump[new:new + SECTOR])
+    target[7] ^= 0xFF
+    toc = bytearray(dump[W.TOC_SECTOR:W.TOC_SECTOR + SECTOR])
+    toc[9] ^= 0xFF
+    plan = [(new, bytes(target)), (W.TOC_SECTOR, bytes(toc))]
+    monkeypatch.setattr(W, "plan_install", lambda *a: (Reader(dump), plan, [(0, b"", "sample x")]))
+    monkeypatch.setattr(W, "NOR_END", NOR_SIZE)
+    u = Fake(live)
+    W.install(u, "dump", "up", "km", log=lambda *_: None)
+    want = bytearray(dump)
+    want[new:new + SECTOR] = target
+    want[W.TOC_SECTOR:W.TOC_SECTOR + SECTOR] = toc
+    assert bytes(u.nor) == bytes(want)
+
+
+def test_factory_rom_puts_everything_back(monkeypatch):
+    dump = _dump()
+    live = bytearray(dump)
+    live[W.SOUNDROM_LO + 3] ^= 1
+    live[W.SOUNDROM_LO + 2 * SECTOR + 3] ^= 1
+    monkeypatch.setattr(W, "DumpReader", lambda _: Reader(dump))
+    monkeypatch.setattr(W, "NOR_END", NOR_SIZE)
+    u = Fake(live)
+    assert len(W.factory_rom(u, "dump", go=False, log=lambda *_: None)) == 2
+    assert bytes(u.nor) == bytes(live)
+    W.factory_rom(u, "dump", go=True, log=lambda *_: None)
+    assert bytes(u.nor) == dump
+
+
+def _restore_syx():
+    blocks = f.allocate({(f.SETUP, 0): f.setup_file(None)})
+    return b"".join(f.restore_messages(blocks)), b"".join(blocks)
+
+
+def test_restore_writes_the_image_and_ff_after():
+    syx, img = _restore_syx()
+    u = Fake()
+    W.restore(u, syx, log=lambda *_: None)
+    assert bytes(u.sf[:len(img)]) == img
+    assert set(u.sf[len(img):]) == {0xFF}
+
+
+def test_restore_refuses_a_non_restore():
+    with pytest.raises(W.WriteError):
+        W.restore_image(bytes([0xF0, 0, 0, 0x0E, 0x2D, 0x03, 0, 0xF7]))
+
+
+def test_panel_song_mode_play_stop_and_refused_key():
+    u = Fake()
+    p = W.Panel(u)
+    assert p.screen() == "Rock 1" and not p.running()
+    p.song_mode()
+    p.top()
+    assert p.running()
+    assert (W.LOCATE, 0, 0) in u.fn_calls
+    p.stop()
+    assert not p.running()
+    with pytest.raises(W.WriteError, match="frozen"):
+        p.press(9)

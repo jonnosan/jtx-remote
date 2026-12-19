@@ -213,8 +213,113 @@ def firmware_send(dev, rest, out):
     out(f"sent {n} messages. The unit writes as it receives; when its display settles, power-cycle it.")
 
 
+def _unit(dev, out, warmup=60.0):
+    """The driver after a ping that answers (a just-opened network MIDI session can take ~30 s to pass data)."""
+    import time
+    if dev.port is None:
+        raise SystemExit("--go needs a MIDI port: jtx-remote --port NAME sr18 ...")
+    dev.reply_timeout = 2.0
+    end = time.monotonic() + warmup
+    while dev.version() is None:
+        if time.monotonic() > end:
+            raise SystemExit("no answer from the V2.07 monitor (is the unit on V2.07, and on this port?)")
+        time.sleep(3)
+    return dev
+
+
+def install(dev, rest, out):
+    """Write a song's samples and keymaps into the sound ROM (`sr18song build` made BUILD_DIR)."""
+    pos, flags, vals = _parse(rest, valopts=("--dump", "--upload"))
+    if not pos or not vals.get("--dump"):
+        raise SystemExit("usage: sr18 install BUILD_DIR --dump SOUND_ROM_DUMP [--upload UPLOAD_DIR] [--go]")
+    from . import sr18_download as D
+    from . import sr18_writer as W
+    build = pathlib.Path(pos[0])
+    upload = pathlib.Path(vals.get("--upload") or build.parent / "render" / ("upload_" + build.name.split("_", 1)[1]))
+    ok, note = D.verify_sha256sums(vals["--dump"])
+    out(note)
+    if not ok:
+        raise SystemExit("refusing: the dump is the way back, and it fails its checksums")
+    _, plan, edits = W.plan_install(vals["--dump"], upload, build / "keymaps_nor.tsv")
+    out(f"{upload.name}: {sum(e[2].startswith('sample') for e in edits)} samples, "
+        f"{sum(e[2].startswith('keymap') for e in edits)} keymaps -> {len(plan)} sound-ROM sectors")
+    if "--go" not in flags:
+        out("plan only; add --go to write (sequencer stopped, no notes sent meanwhile)")
+        return
+    W.install(_unit(dev, out), vals["--dump"], upload, build / "keymaps_nor.tsv", log=out)
+
+
+def factory_rom(dev, rest, out):
+    """Compare the whole sound ROM with the dump; with --go put every sector that differs back."""
+    _, flags, vals = _parse(rest, valopts=("--dump",))
+    if not vals.get("--dump"):
+        raise SystemExit("usage: sr18 factory-rom --dump SOUND_ROM_DUMP [--go]")
+    from . import sr18_download as D
+    from . import sr18_writer as W
+    ok, note = D.verify_sha256sums(vals["--dump"])
+    out(note)
+    if not ok:
+        raise SystemExit("refusing: the dump fails its checksums")
+    W.factory_rom(_unit(dev, out), vals["--dump"], go="--go" in flags, log=out)
+
+
+def restore(dev, rest, out):
+    """Write a restore (`sr18song build`'s restore.syx) into the user memory, then power-cycle."""
+    pos, flags, _ = _parse(rest, valopts=())
+    if not pos:
+        raise SystemExit("usage: sr18 restore RESTORE.syx [--go]   (replaces every user pattern, song and Drum Set)")
+    from . import sr18_writer as W
+    syx = pathlib.Path(pos[0]).read_bytes()
+    n, _ = W.restore_image(syx)
+    out(f"{pos[0]}: {n} blocks. It replaces every user pattern, song and Drum Set on the unit.")
+    if "--go" not in flags:
+        out("plan only; add --go to write")
+        return
+    W.restore(_unit(dev, out), syx, log=out)
+
+
+def _panel(dev, out):
+    from . import sr18_writer as W
+    return W.Panel(_unit(dev, out))
+
+
+def screen(dev, rest, out):
+    p = _panel(dev, out)
+    out(f"[{p.screen()}]  {'running' if p.running() else 'stopped'}")
+
+
+def press(dev, rest, out):
+    pos, _, _ = _parse(rest, valopts=())
+    if not pos:
+        raise SystemExit("usage: sr18 press KEY   (SONG, STOP, PLAY, DRUMSET, ... or a key code)")
+    p = _panel(dev, out)
+    p.press(int(pos[0], 0) if pos[0][:1].isdigit() else pos[0])
+    import time
+    time.sleep(0.4)
+    out(f"[{p.screen()}]  {'running' if p.running() else 'stopped'}")
+
+
+def play(dev, rest, out):
+    """Song mode, then the song from the top on the unit's own tempo (`--pattern`: the current pattern instead)."""
+    _, flags, _ = _parse(rest, valopts=())
+    p = _panel(dev, out)
+    if "--pattern" not in flags:
+        p.song_mode()
+    p.top()
+    import time
+    time.sleep(0.5)
+    out(f"[{p.screen()}]  {'running' if p.running() else 'stopped'}")
+
+
+def stop(dev, rest, out):
+    p = _panel(dev, out)
+    p.stop()
+    out(f"[{p.screen()}]  stopped")
+
+
 def verbs():
-    """name -> (needs_port, handler). catalogue/get-* are live read-only (Monitor); build-recovery is offline;
+    """name -> (needs_port, handler); needs_port None: the port is opened only when --port is given (a plan
+    without one). catalogue/get-* are live read-only (Monitor); build-recovery is offline;
     send-recovery streams to the boot loader."""
     return {
         "catalogue": (True, catalogue),
@@ -224,4 +329,11 @@ def verbs():
         "send-recovery": (True, send_recovery),
         "firmware-build": (False, firmware_build),
         "firmware-send": (True, firmware_send),
+        "install": (None, install),
+        "factory-rom": (True, factory_rom),
+        "restore": (None, restore),
+        "screen": (True, screen),
+        "press": (True, press),
+        "play": (True, play),
+        "stop": (True, stop),
     }

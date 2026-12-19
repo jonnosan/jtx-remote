@@ -91,6 +91,8 @@ def open_port(name):
     """Open a MIDI port whose name contains `name` (needs the rtmidi extra). `broker:SESSION` opens a session of a
     studio MIDI broker instead, when its client (`studiotools.broker`) is installed: the same send/recv/close."""
     if str(name).startswith("broker:"):
+        import os
+        os.environ.setdefault("JTX_MIDI_BROKER", "127.0.0.1")
         try:
             from studiotools.broker import RemotePort
         except ImportError as e:

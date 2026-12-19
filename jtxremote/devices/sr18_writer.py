@@ -1,0 +1,341 @@
+"""Writing an SR-18 on the V2.07 monitor, with nobody at the unit: the sound-ROM sample bank (`install`), the user
+data (`restore`), back to the factory sound ROM (`factory_rom`), and the remote panel (screen, keys, transport).
+
+All of it runs a small RAM stub of ours (`FLASHWRITE`, 656 bytes, poked to 0x425D00 and run by the monitor's
+`call`; parameters at 0x426000). Its ops: 0 erase a 128 KB NOR sector, 3 program a RAM buffer into it, 4 copy a
+NOR sector to RAM, 5 hash a range (h = 5381; per LE 16-bit word h = h*33 + w), 6 write the serial flash through
+the firmware's own page writer, 7 read it, 8 call a firmware function with two arguments.
+
+- **Sound ROM** (`install`): every changed 128 KB sector is a read-modify-write on the unit: copy it to RAM, check
+  the copy's hash is what we expect there, poke only the 48-byte chunks that differ, check the RAM image's hash,
+  erase, program, check the NOR's hash. A mismatch before the erase leaves the NOR as it was. The sector holding
+  the sound directory goes last. About 1-2 minutes a sector over DIN.
+- **User data** (`restore`): the restore image written straight into the serial flash (what the SysEx restore
+  does, without RESTORE mode at the panel), 0xFF over the rest, read back and hashed. Power-cycle to mount it.
+- **Panel**: screen text at 0x42EB30; keys posted as the main loop does (key-down 0x200000 / key-up 0x200001 with
+  the app's key code, row*8 + column + 1); transport by direct call of the panel's own routines, so the song runs
+  on the unit's tempo with no MIDI clock.
+
+Rules found on the unit (December 2026): stores to about 0x200210-0x20023F stop the monitor, so the RAM buffer is
+0x300000; never more than 6 pokes without a call between; keep the sequencer stopped and send no notes while the
+NOR is written (playing a sample re-latches the bank). Key code 9 (RECORD SETUP) has frozen the unit: refused.
+Write-up: https://github.com/jonnosan/jtx-undocumented-midi-details/blob/main/sr18/
+"""
+from __future__ import annotations
+
+import csv
+import pathlib
+import struct
+import time
+
+from .sr18 import MON_MAX_POKE
+from .sr18_soundrom import SECTOR, DumpReader, SoundRom
+
+FLASHWRITE = bytes.fromhex(
+    "00e80000e3050de100604de142002ca06da000e1000040e1002028501832040c1c18086004083a18106004081418186004085c1820600408"
+    "8c1828600408921830600408a31838600408c01840600408c818cf209100cd20370000e3e40020e1aa0000e3cc0020e1550000e3d20020e1"
+    "800000e3c40020e1aa0000e3c00020e1550000e3c6008061189700e3e40000e3ea0000e3d4004700ac20370000e3c30020e1aa0000e3ab00"
+    "20e1550000e3b1002861189700e3cf00eea00630f867189700e3c900a9ac53321630020c051808941096fa67fb2f4861189700e3bc0000e3"
+    "c20000e3ac00470084206ca0a9aceea00561060c7e1800e1000040e1002020501832370000e38f0020e1aa0000e3770020e1550000e37d00"
+    "2861189700e39b007860189700e3970053328260020c051808941096fa67fb2f4861189700e38b0000e3910000e37b0047002c51ae53d22f"
+    "a9aceea00e4e060c4c1818940896fe67fb2fa9aceea00e4e00e1051540e10000060c0818099482c6288410500850fe67f82fa30501e80000"
+    "10006ca0aea0eda082c60d8f0d4f4d4e050c2b1806300c3002e1000142e1000009e1ee0049e10100a66f6100666c00e1000140e100000451"
+    "070c02108651fd67e82fa8a069a0eaa009e1ccfe49e10000a66f6100666c092069aca8a0e9a00260a66f6100666cca2f0060a30501e80000"
+    "1000670108e1aa0a48e10020009700e3260027011000670108e1540548e10020009700e31c002701100008e1080748e1c0ff0860009708e1"
+    "140048e1c0ff0091100008e1040748e1c0ff0860009708e1140048e1c0ff0091100003e1000443e10000fb67030cfe13100001e1ffff41e1"
+    "1000189508e1140048e1c0ff03911a9523e1400018549a5410080518f967010c0218f02f10000000"
+)
+FW_CODE, FW_PARAMS = 0x00425D00, 0x00426000
+BUF = 0x00300000                       # 128 KB RAM image (not 0x200000: see above)
+BANK, WINDOW = 0x100000, 0x20000000
+OP_ERASE, OP_PROGRAM_BUF, OP_COPY, OP_HASH, OP_SF_WRITE, OP_SF_READ, OP_CALL, OP_NOP = 0, 3, 4, 5, 6, 7, 8, 0x7F
+RUN = 6                                # pokes between calls, at most
+SOUNDROM_LO, TOC_SECTOR, NOR_END = 0x80000, 0x80000, 0x2000000
+DESC = 0x124                           # a sound's keymap (MSAMPTBL descriptor) bytes
+
+
+class WriteError(RuntimeError):
+    pass
+
+
+# ---- the stub --------------------------------------------------------------------------------------------------
+def hash16(data: bytes) -> int:
+    h = 5381
+    for i in range(0, len(data), 2):
+        h = (h * 33 + (data[i] | data[i + 1] << 8)) & 0xFFFFFFFF
+    return h
+
+
+def load_writer(d):
+    d.poke(FW_CODE, FLASHWRITE)
+
+
+def op(d, code, off=0, src=0, n=0, timeout=None):
+    """One stub call; its d0."""
+    d.poke(FW_PARAMS, struct.pack("<IIII", code, off, src, n))
+    if timeout is None:
+        return d.call(FW_CODE)
+    old, d.reply_timeout = d.reply_timeout, timeout
+    try:
+        return d.call(FW_CODE)
+    finally:
+        d.reply_timeout = old
+
+
+def nor_hash(d, sabs, length=SECTOR):
+    d.select_bank(sabs // BANK)
+    return op(d, OP_HASH, src=WINDOW + sabs % BANK, n=length)
+
+
+def ram_hash(d, addr, length):
+    return op(d, OP_HASH, src=addr, n=length)
+
+
+def poke_image(d, addr, data, base=None):
+    """Poke `data` at `addr` (only the chunks that differ from `base`, if given), a bare call every RUN pokes."""
+    op(d, OP_NOP)
+    n = 0
+    for i in range(0, len(data), MON_MAX_POKE):
+        if base is not None and data[i:i + MON_MAX_POKE] == base[i:i + MON_MAX_POKE]:
+            continue
+        d.poke(addr + i, data[i:i + MON_MAX_POKE])
+        n += 1
+        if n % RUN == 0:
+            d.call(FW_CODE)
+    return n
+
+
+def peek_sector(d, sabs, length=SECTOR):
+    d.select_bank(sabs // BANK)
+    out = bytearray()
+    for off in range(0, length, 480):
+        out += d.peek(WINDOW + sabs % BANK + off, min(480, length - off))
+    return bytes(out)
+
+
+def rmw_sector(d, sabs, sect, base, log=print):
+    """Rewrite the 128 KB NOR sector at `sabs` from `base` (what is there now) to `sect`, on the unit."""
+    if sabs < SOUNDROM_LO or sabs % SECTOR:
+        raise WriteError(f"{sabs:#x}: not a sound-ROM sector; refused")
+    t0 = time.monotonic()
+    d.select_bank(sabs // BANK)
+    op(d, OP_COPY, sabs % BANK, src=BUF, n=SECTOR)
+    if ram_hash(d, BUF, SECTOR) != hash16(base):
+        raise WriteError(f"{sabs:#x}: the unit's copy is not what was expected there. Nothing erased.")
+    n = poke_image(d, BUF, sect, base)
+    if ram_hash(d, BUF, SECTOR) != hash16(sect):
+        raise WriteError(f"{sabs:#x}: the RAM image did not land. Nothing erased.")
+    d.select_bank(sabs // BANK)
+    op(d, OP_ERASE, sabs % BANK, timeout=10.0)
+    op(d, OP_PROGRAM_BUF, sabs % BANK, src=BUF, n=SECTOR, timeout=30.0)
+    if nor_hash(d, sabs) != hash16(sect):
+        raise WriteError(f"{sabs:#x}: VERIFY FAILED after programming. Re-run: the sector is rewritten from the "
+                         f"dump's image (or use build-recovery / send-recovery).")
+    log(f"  {sabs:#09x}: {n} chunk(s) poked, programmed, verified ({time.monotonic() - t0:.0f} s)")
+
+
+# ---- the sample bank -------------------------------------------------------------------------------------------
+def sample_blob(wav_path, max_len):
+    """The SR-18's 12-byte sample header + 16-bit PCM from a WAV."""
+    import wave
+    with wave.open(str(wav_path), "rb") as w:
+        if w.getsampwidth() != 2:
+            raise WriteError(f"{wav_path}: must be 16-bit")
+        ch, rate, n = w.getnchannels(), w.getframerate(), w.getnframes()
+        pcm = w.readframes(n)
+    blob = struct.pack("<IHBBI", n, rate, ch, 2, 0xFFFFFFFF) + pcm
+    if len(blob) > max_len:
+        raise WriteError(f"{wav_path}: {len(blob)} B is more than its slot's {max_len} B")
+    return blob
+
+
+def _tsv(path):
+    return list(csv.DictReader(pathlib.Path(path).read_text().splitlines(), delimiter="\t"))
+
+
+def plan_install(dump_dir, upload_dir, keymaps):
+    """[(sector base, target bytes)], the sound directory's sector last, and the edits, from the dump and a build."""
+    reader = DumpReader(dump_dir)
+    slots = {s.id: s for s in SoundRom(reader.read).samples()}
+    edits = []
+    for r in _tsv(pathlib.Path(upload_dir) / "slots.tsv"):
+        s = slots.get(r["slot"])
+        if s is None:
+            raise WriteError(f"slot {r['slot']} ({r['file']}) is not a factory sample")
+        blob = sample_blob(pathlib.Path(upload_dir) / r["file"], s.length)
+        if len(blob) != int(r["bytes"]):
+            raise WriteError(f"{r['file']}: {len(blob)} B built, slots.tsv says {r['bytes']}")
+        edits.append((s.flash, blob, f"sample {r['file']} -> {s.id}"))
+    for r in _tsv(keymaps):
+        desc = bytes.fromhex(r["descriptor"])
+        if len(desc) != DESC:
+            raise WriteError(f"keymap {r['sound']}: {len(desc)} B, not {DESC}")
+        edits.append((int(r["flash"], 16), desc, f"keymap {r['sound']}"))
+    edits.sort()
+    for (f1, b1, l1), (f2, _, l2) in zip(edits, edits[1:]):
+        if f1 + len(b1) > f2:
+            raise WriteError(f"overlap: {l1} runs into {l2}")
+    if edits and edits[0][0] < SOUNDROM_LO:
+        raise WriteError(f"{edits[0][2]} is below the sound ROM; refused")
+    targets = {}
+    for flash, blob, _ in edits:
+        for sabs in range(flash // SECTOR * SECTOR, flash + len(blob), SECTOR):
+            if sabs not in targets:
+                targets[sabs] = bytearray(reader.read(sabs, SECTOR))
+            lo, hi = max(flash, sabs), min(flash + len(blob), sabs + SECTOR)
+            targets[sabs][lo - sabs:hi - sabs] = blob[lo - flash:hi - flash]
+    order = sorted(s for s in targets if s != TOC_SECTOR) + ([TOC_SECTOR] if TOC_SECTOR in targets else [])
+    return reader, [(s, bytes(targets[s])) for s in order], edits
+
+
+def install(d, dump_dir, upload_dir, keymaps, log=print):
+    """Write the bank into the sound ROM. Any sector of the sound ROM that differs from both the dump and this
+    plan (an earlier song's) is read back and put back to the dump first, so nothing of it is left playing."""
+    reader, plan, edits = plan_install(dump_dir, upload_dir, keymaps)
+    load_writer(d)
+    target = dict(plan)
+    t0 = time.monotonic()
+    log(f"{sum(e[2].startswith('sample') for e in edits)} samples + {sum(e[2].startswith('keymap') for e in edits)} "
+        f"keymaps in {len(plan)} sectors. Checking every sound-ROM sector on the unit ...")
+    stale = []
+    for sabs in range(SOUNDROM_LO, NOR_END, SECTOR):
+        h = nor_hash(d, sabs)
+        if h != hash16(reader.read(sabs, SECTOR)) and (sabs not in target or h != hash16(target[sabs])):
+            stale.append(sabs)
+    todo = [s for s, img in plan if nor_hash(d, s) != hash16(img)]
+    log(f"  {len(todo)} sector(s) to write, {len([s for s in stale if s not in target])} of an earlier song to put "
+        f"back ({time.monotonic() - t0:.0f} s)")
+    for sabs in [s for s in stale if s not in target and s != TOC_SECTOR]:
+        rmw_sector(d, sabs, reader.read(sabs, SECTOR), peek_sector(d, sabs), log)
+    for k, sabs in enumerate(todo, 1):
+        h = nor_hash(d, sabs)
+        base = reader.read(sabs, SECTOR) if h == hash16(reader.read(sabs, SECTOR)) else peek_sector(d, sabs)
+        log(f"[{k}/{len(todo)}] {sabs:#09x}{'  (sound directory)' if sabs == TOC_SECTOR else ''}")
+        rmw_sector(d, sabs, target[sabs], base, log)
+    if TOC_SECTOR in stale and TOC_SECTOR not in target:
+        rmw_sector(d, TOC_SECTOR, reader.read(TOC_SECTOR, SECTOR), peek_sector(d, TOC_SECTOR), log)
+    d.select_bank(0)
+    log(f"done in {time.monotonic() - t0:.0f} s. The unit plays the new samples after a power-cycle.")
+
+
+def factory_rom(d, dump_dir, go=False, log=print):
+    """Every sound-ROM sector that differs from the dump is put back to it (read back first). `go=False`: report."""
+    reader = DumpReader(dump_dir)
+    load_writer(d)
+    t0 = time.monotonic()
+    bad = [s for s in range(SOUNDROM_LO, NOR_END, SECTOR) if nor_hash(d, s) != hash16(reader.read(s, SECTOR))]
+    log(f"{len(bad)} sound-ROM sector(s) differ from the dump ({time.monotonic() - t0:.0f} s)")
+    if go:
+        for s in [x for x in bad if x != TOC_SECTOR] + [x for x in bad if x == TOC_SECTOR]:
+            rmw_sector(d, s, reader.read(s, SECTOR), peek_sector(d, s), log)
+    d.select_bank(0)
+    return bad
+
+
+# ---- user data -------------------------------------------------------------------------------------------------
+SF_PAGE, PIECE, FILL = 256, 0x20000, 0x80000000
+FILESYS_PTR = 0x0042EBE0               # -> the filesystem; +4 its block count (64 B blocks)
+
+
+def restore_image(syx: bytes) -> tuple[int, bytes]:
+    """(blocks, image padded to a 256 B page) from a restore `.syx`, checked as the unit would."""
+    from ..formats import sr18file as F
+    msgs, i = [], 0
+    while i < len(syx):
+        j = syx.index(0xF7, i)
+        msgs.append(syx[i:j + 1])
+        i = j + 1
+    cmds = [F.command(m) for m in msgs]
+    if cmds[0] != F.HEADER or cmds[-1] != F.END or any(c != F.DATA for c in cmds[1:-1]):
+        raise WriteError("not an SR-18 restore file")
+    blocks = F.dump_blocks(msgs)
+    if F.end_count(msgs[-1]) != len(blocks):
+        raise WriteError("its end message's count is not its packet count")
+    bad = F.check_image(blocks)
+    if bad:
+        raise WriteError("the unit would free part of it: " + "; ".join(bad[:4]))
+    img = b"".join(blocks)
+    return len(blocks), img + b"\xff" * (-len(img) % SF_PAGE)
+
+
+def restore(d, syx: bytes, log=print):
+    """Write a restore into the serial flash and check it by read-back; the unit mounts it at the next power-on."""
+    nblocks, img = restore_image(syx)
+    fs = struct.unpack("<I", d.peek(FILESYS_PTR, 4))[0]
+    total = struct.unpack("<I", d.peek(fs + 4, 4))[0] * 64
+    if total not in (0x100000, 0x20000) or len(img) > total:
+        raise WriteError(f"unexpected user memory size {total:#x}, or the image is too big")
+    load_writer(d)
+    t0 = time.monotonic()
+    poke_image(d, BUF, img)
+    if ram_hash(d, BUF, len(img)) != hash16(img):
+        raise WriteError("the image did not land in RAM. Nothing written.")
+    ff = BUF + 0x40000
+    poke_image(d, ff, b"\xff" * SF_PAGE)
+    if ram_hash(d, ff, SF_PAGE) != hash16(b"\xff" * SF_PAGE):
+        raise WriteError("the 0xFF page did not land. Nothing written.")
+    log(f"{nblocks} blocks in RAM ({time.monotonic() - t0:.0f} s); writing the user memory ...")
+    for o in range(0, len(img), 16 * SF_PAGE):
+        op(d, OP_SF_WRITE, o, src=BUF + o, n=min(16 * SF_PAGE, len(img) - o), timeout=60.0)
+    for o in range(len(img), total, 256 * SF_PAGE):
+        op(d, OP_SF_WRITE, o, src=ff, n=FILL | min(256 * SF_PAGE, total - o), timeout=120.0)
+    want = img + b"\xff" * (total - len(img))
+    for o in range(0, total, PIECE):
+        n = min(PIECE, total - o)
+        op(d, OP_SF_READ, o, src=BUF, n=n, timeout=30.0)
+        if ram_hash(d, BUF, n) != hash16(want[o:o + n]):
+            raise WriteError(f"read-back differs at {o:#x}. Run it again.")
+    log(f"written and read back ({time.monotonic() - t0:.0f} s). Power-cycle the unit to load it.")
+
+
+# ---- the panel -------------------------------------------------------------------------------------------------
+BROADCAST, KEY_DOWN, KEY_UP = 0xFFA09A8C, 0x200000, 0x200001
+SCREEN, RUNNING, CUR_PLAYER, SONG_MGR = 0x0042EB30, 0x0042EE54, 0x0042EE84, 0x0042EF2C
+LOCATE, START, STOP, CONTINUE = 0x000153A0, 0x00015276, 0x0001530E, 0x0001534E
+KEYS = {"SONG": 0x02, "DRUMSET": 0x0A, "EFFECTS": 0x11, "ERASE": 0x12, "STOP": 0x13, "PLAY": 0x14, "SAVE": 0x18,
+        "SYSSET": 0x19, "REC": 0x29}
+REFUSED_KEYS = {0x09}                  # RECORD SETUP: froze the unit, twice
+
+
+class Panel:
+    def __init__(self, d):
+        self.d = d
+        load_writer(d)
+
+    def call(self, fn, a=0, b=0):
+        return op(self.d, OP_CALL, fn, src=a, n=b, timeout=5.0)
+
+    def screen(self) -> str:
+        return bytes(c if 32 <= c < 127 else 0x20 for c in self.d.peek(SCREEN, 24)).decode().rstrip()
+
+    def running(self) -> bool:
+        return self.d.peek(RUNNING, 1) != b"\x00"
+
+    def press(self, key):
+        code = KEYS[key.upper()] if isinstance(key, str) else int(key)
+        if code in REFUSED_KEYS:
+            raise WriteError(f"key code {code} has frozen the unit; refused")
+        self.call(BROADCAST, KEY_DOWN, code)
+        self.call(BROADCAST, KEY_UP, code)
+
+    def song_mode(self):
+        u32 = lambda a: struct.unpack("<I", self.d.peek(a, 4))[0]
+        if u32(CUR_PLAYER) != u32(SONG_MGR):
+            self.press("SONG")
+            time.sleep(0.5)
+        if u32(CUR_PLAYER) != u32(SONG_MGR):
+            raise WriteError("the SONG key did not select song mode")
+
+    def stop(self):
+        self.call(STOP, 0)
+
+    def cont(self):
+        self.call(CONTINUE, 0)
+
+    def top(self):
+        """From the beginning, on the unit's own tempo."""
+        if self.running():
+            self.stop()
+            time.sleep(0.2)
+        self.call(LOCATE, 0, 0)
+        self.call(START, 0)
