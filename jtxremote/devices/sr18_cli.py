@@ -201,13 +201,14 @@ def firmware_send(dev, rest, out):
     if not pos:
         raise SystemExit("usage: jtx-remote --port NAME sr18 firmware-send FILE.syx  (unit in Download Ready)")
     import hashlib
+
     from . import sr18_firmware as FW
     syx = pathlib.Path(pos[0]).read_bytes()
     sha = hashlib.sha256(syx).hexdigest()
     what = {FW.STOCK_SHA256: "stock 1.02", FW.V207_SHA256: "V2.07"}.get(sha)
     if what is None:
         raise SystemExit(f"refused: {pos[0]} is neither stock 1.02 nor V2.07 (SHA-256 {sha[:16]}...)")
-    out(f"sending {what} ({len(D_msgs := FW.D.split_messages(syx))} messages) — do not touch the unit or the cable")
+    out(f"sending {what} ({len(FW.D.split_messages(syx))} messages) — do not touch the unit or the cable")
     n = FW.stream_update(dev.port, syx, progress=lambda k, t: out(f"  {k}/{t}"))
     out(f"sent {n} messages. The unit writes as it receives; when its display settles, power-cycle it.")
 
