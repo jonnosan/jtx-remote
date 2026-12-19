@@ -30,6 +30,7 @@ Some devices add their own verbs. The SR-18's read the factory sound ROM (all re
 import argparse
 import sys
 
+from ..devices import dsp1000p as _dsp1000p  # noqa: F401  (registers the plugin)
 from ..devices import e6400 as _e6400  # noqa: F401  (registers the plugin)
 from ..devices import orbit9090 as _orbit9090  # noqa: F401  (registers the plugin)
 from ..devices import pyramid as _pyramid  # noqa: F401  (registers the plugin)
