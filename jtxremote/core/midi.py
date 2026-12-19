@@ -32,18 +32,21 @@ def _rtmidi():
 
 
 def list_ports() -> list:
-    """The names of the available MIDI input ports (rtmidi)."""
+    """The names of the available MIDI input ports (rtmidi), then any output port whose name no input has (on
+    Windows one socket's input and output can be named differently), marked "(out)". `--port` must match both."""
     rtmidi = _rtmidi()
-    mi = rtmidi.MidiIn()
+    mi, mo = rtmidi.MidiIn(), rtmidi.MidiOut()
     try:
-        return list(mi.get_ports())
+        ins = list(mi.get_ports())
+        return ins + [f"{p}  (out)" for p in mo.get_ports() if p not in ins]
     finally:
         mi.delete()
+        mo.delete()
 
 
 class RtMidiPort:
     """A Port over python-rtmidi: opens the first in/out port whose name contains `name` (case-insensitive), or an
-    exact index. SysEx is kept (ignore_types sysex=False). Received SysEx frames are reassembled."""
+    exact index; `IN_NAME|OUT_NAME` when the two sides are named differently. SysEx is kept (ignore_types sysex=False). Received SysEx frames are reassembled."""
 
     def __init__(self, name):
         import time
@@ -52,8 +55,9 @@ class RtMidiPort:
         self._in = rtmidi.MidiIn()
         self._out = rtmidi.MidiOut()
         self._in.ignore_types(sysex=False, timing=True, active_sense=True)
-        self._in.open_port(self._match(self._in, name))
-        self._out.open_port(self._match(self._out, name))
+        n_in, _, n_out = name.partition("|") if isinstance(name, str) else (name, None, name)
+        self._in.open_port(self._match(self._in, n_in))
+        self._out.open_port(self._match(self._out, n_out or n_in))
         self._buf = bytearray()
 
     @staticmethod
