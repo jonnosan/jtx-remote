@@ -18,6 +18,7 @@ def needed(cfg, rom):
     """The named stock sounds (the kick, and the open hat if one is named); for kick = "auto", every kick-like
     sound's samples (into stock/kicks/)."""
     extra = [(cfg["drums"]["open_hat"], "")] if cfg["drums"].get("open_hat") else []
+    extra += [((cfg["drums"].get("hat2") or {})["sound"], "")] if (cfg["drums"].get("hat2") or {}).get("sound") else []
     if cfg["drums"]["kick"] != "auto":
         return [(cfg["drums"]["kick"], "")] + extra
     return [(f"{s.name}__{sid}", "kicks") for s in rom.sounds() if any(w in s.name.lower() for w in KICK_WORDS)
