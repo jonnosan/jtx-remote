@@ -23,6 +23,8 @@ Some devices add their own verbs. The SR-18's read the factory sound ROM (all re
     sr18 catalogue [--sounds|--samples|--kits] [--usage] [--detail] [--tsv F]   list the sound ROM
     sr18 get-sample ID OUT.wav         save a factory sample as a WAV
     sr18 get-sound NAME OUT_DIR/       save a sound's sample(s) as WAVs
+    sr18 build-recovery DUMP ADDR OUT.syx   build a boot-loader download to rebuild a 128 KB sound-ROM sector
+    sr18 send-recovery RECOVERY.syx    stream a recovery download to a unit held in "Download Ready" (hold REC)
 """
 
 import argparse
