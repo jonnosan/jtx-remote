@@ -147,7 +147,9 @@ sr18song all songs/deck-the-halls.toml --dump MY_SR18_DUMP/     # fetch, grid, s
 Everything song-specific is in the song file (`songs/*.toml`): the source, its licence and credit, and any
 measured value you want to pin. The files under `songs/` are free to share. "Deck the Halls B" is Kevin MacLeod's
 (incompetech.com), CC BY 4.0, so its cut samples and built data may be shared with the credit. Nothing from the
-SR-18's factory ROM is shipped: the stock sounds come from your own unit's dump. Writing to the unit is a separate,
+SR-18's factory ROM is shipped: the stock sounds come from your own unit's dump. demucs shifts its input by a random amount on every run, so two runs split slightly differently and
+build slightly different data. Keep the stems you listened to, and share the built files rather than counting on
+a rebuild matching them byte for byte. Writing to the unit is a separate,
 slow step, about 2–3 minutes for each 128 KB flash sector, and the uploaded samples overwrite factory ones. Keep
 your dump.
 
