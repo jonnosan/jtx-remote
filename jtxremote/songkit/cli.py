@@ -6,17 +6,17 @@
   sr18song render SONG.toml [--variant NAME]
   sr18song qa     SONG.toml [--variant NAME]
   sr18song slots  SONG.toml --dump DIR [--variant NAME]
+  sr18song build  SONG.toml --dump DIR [--variant NAME]   (restore.syx + keymaps_nor.tsv for jtx-remote sr18 install)
   sr18song all    SONG.toml --dump DIR [--mp3 PATH]
 
 Files go under --work (default ./work)/<song file name>/.
 """
 import argparse
-import pathlib
 import sys
 
 from . import songfile
 
-STEPS = ["fetch", "grid", "stock", "render", "qa", "slots"]
+STEPS = ["fetch", "grid", "stock", "render", "qa", "slots", "build"]
 
 
 def main(argv=None):
@@ -60,6 +60,12 @@ def main(argv=None):
             from . import slots
             for v in a.variant or list(cfg["variants"]):
                 slots.run(cfg, work, a.dump, v)
+        elif step == "build":
+            if not a.dump:
+                p.error("build needs --dump DIR")
+            from . import build
+            for v in a.variant or list(cfg["variants"]):
+                build.run(cfg, work, a.dump, v)
 
 
 if __name__ == "__main__":
