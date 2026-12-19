@@ -6,7 +6,11 @@
 [play]    bpm (the SR-18's tempo; default the record's, rounded), lead_bars (a lead-in bar for a pickup)
 [drums]   kick = a stock "Sound__sampleid"; hat, clap = "auto" or where to cut them from; groove = true carries the
           record's hat feel (per-16th-in-the-beat timing in ticks, per-hit velocity from loudness); hat_vote = the
-          share of a block's strongest hat onset a step needs to count (default 0.5; lower keeps ghost notes)
+          share of a block's strongest hat onset a step needs to count (default 0.5; lower keeps ghost notes);
+          groove_timing = false keeps the feel's accents but not its timing (a straight drum machine);
+          open_hat = "Sound__sampleid" (a stock open hat) takes, per 4-bar section, the 16th whose averaged hat
+          ring (10 ms smoothed) lasts open_ms (default 95), among open_steps (16ths in the beat, default [2, 3, 4]),
+          to DRUM pad 4; choke (default true) puts the two hat pads in one assign group
 [hits]    the BASS line's sampled hits: grouping thresholds, exact_bars, zones per keymap, key0
 [vocals]  enabled ("auto": on when the vocal stem carries the song), gate_db, max_seconds
 [delay_ticks]  per-voice delay in sequencer ticks (96 per quarter note)
@@ -25,7 +29,8 @@ DEFAULTS = {
     "source": {"title": "", "credit": "", "licence": "", "url": "", "sha256": "", "bpm_hint": 120.0},
     "grid": {"bpm": None, "beat0": None, "bars": None, "downbeat": None},
     "play": {"bpm": None, "lead_bars": 1},
-    "drums": {"kick": "TekKik1__ac4f5f64", "hat": "auto", "clap": "auto", "groove": False, "hat_vote": 0.5},
+    "drums": {"kick": "TekKik1__ac4f5f64", "hat": "auto", "clap": "auto", "groove": False, "hat_vote": 0.5,
+               "open_hat": "", "open_ms": 95, "open_steps": [2, 3, 4], "choke": True, "groove_timing": True},
     "hits": {"thr": 0.6, "chroma_thr": 0.97, "floor_db": -48.0, "exact_bars": 8, "zones": 16, "pattern_bars": 8,
              "key0": 40},
     "vocals": {"enabled": "auto", "gate_db": -38.0, "max_seconds": 6.0},
