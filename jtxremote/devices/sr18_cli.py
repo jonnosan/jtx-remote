@@ -1,11 +1,18 @@
-"""The SR-18-specific `jtx-remote` verbs over the factory sound ROM — all **read-only**:
+"""The SR-18-specific `jtx-remote` verbs over the factory sound ROM:
 
-    sr18 catalogue [--sounds|--samples|--kits] [--usage] [--detail] [--tsv FILE]
-    sr18 get-sample <id> OUT.wav
-    sr18 get-sound <name> OUT_DIR/
+    sr18 catalogue [--sounds|--samples|--kits] [--usage] [--detail] [--tsv FILE]   (read-only, port)
+    sr18 get-sample <id> OUT.wav                                                   (read-only, port)
+    sr18 get-sound <name> OUT_DIR/                                                 (read-only, port)
+    sr18 build-recovery DUMP_DIR FLASH_ADDR OUT.syx                                (offline, no device)
+    sr18 send-recovery RECOVERY.syx                                                (port; unit in Download Ready)
 
 Wired in through `SR18.cli_verbs()`; the decoding is `sr18_soundrom.SoundRom`, driven live by `SR18.read_flash`.
 `--detail` reads each sample's header (rate / length / loop); `--usage` maps sounds<->samples and kits.
+
+`build-recovery` / `send-recovery` rebuild one 128 KB sound-ROM sector from a dump, over the boot loader's
+download mode — the way back from a sound-ROM sector write that left a sector half-written (the unit then asserts
+at boot). The format and the loader's behaviour are in `sr18_download`. Build is offline and dump-checksum-gated;
+send streams the `.syx` to a unit held in "Download Ready" (hold REC at power-on).
 """
 from __future__ import annotations
 
@@ -134,10 +141,49 @@ def _save_wav(path, s, pcm):
     pathlib.Path(path).write_bytes(wav_bytes(pcm, s.rate, s.channels, 16, smpl=smpl))
 
 
+def build_recovery(dev, rest, out):
+    """Offline: build a boot-loader download `.syx` that rewrites the 128 KB sector containing FLASH_ADDR from a
+    dump. Refuses if the dump fails its SHA256SUMS. Touches no device (dev is unused)."""
+    pos, _, _ = _parse(rest, valopts=())
+    if len(pos) < 3:
+        raise SystemExit("usage: sr18 build-recovery DUMP_DIR FLASH_ADDR OUT.syx")
+    dump_dir, addr_s, outpath = pos[0], pos[1], pos[2]
+    from . import sr18_download as D
+    from .sr18_soundrom import DumpReader
+    ok, note = D.verify_sha256sums(dump_dir)
+    out(note)
+    if not ok:
+        raise SystemExit(f"refusing to build from a dump that fails its checksums: {note}")
+    base = D.sector_base_of(int(addr_s, 0))
+    syx = D.build_sector_download(DumpReader(dump_dir).read, base)
+    pathlib.Path(outpath).write_bytes(syx)
+    nblocks = len(D.split_messages(syx))
+    out(f"{outpath}: {len(syx)} bytes, {nblocks} blocks — rewrites sector {base:#x}..{base + 0x20000:#x}.\n"
+        f"The dump MUST be this unit's own (banks differ between units/firmware). To apply: hold REC at\n"
+        f"power-on until 'Download Ready', then  jtx-remote --port NAME sr18 send-recovery {outpath}\n"
+        f"(or send the .syx with any MIDI tool), then power-cycle normally.")
+
+
+def send_recovery(dev, rest, out):
+    """Stream a recovery `.syx` to a unit held in Download Ready, paced to the MIDI line. One-way: the loader
+    hangs on any bad block, so a glitch just stops it part-way (safe to power-cycle and resend)."""
+    pos, _, _ = _parse(rest, valopts=())
+    if not pos:
+        raise SystemExit("usage: jtx-remote --port NAME sr18 send-recovery RECOVERY.syx  (unit in Download Ready)")
+    from . import sr18_download as D
+    syx = pathlib.Path(pos[0]).read_bytes()
+    n = D.stream_download(dev.port, syx, progress=lambda k, t: out(f"  {k}/{t} blocks sent"))
+    out(f"sent {n} blocks. On the unit the kB counter should climb to the sector end with no 'download csum!'.\n"
+        f"Then power-cycle normally. If it shows 'download csum!', re-enter Download Ready and resend.")
+
+
 def verbs():
-    """name -> (needs_port, handler). All live, read-only (Monitor)."""
+    """name -> (needs_port, handler). catalogue/get-* are live read-only (Monitor); build-recovery is offline;
+    send-recovery streams to the boot loader."""
     return {
         "catalogue": (True, catalogue),
         "get-sample": (True, get_sample),
         "get-sound": (True, get_sound),
+        "build-recovery": (False, build_recovery),
+        "send-recovery": (True, send_recovery),
     }

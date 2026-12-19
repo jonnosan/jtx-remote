@@ -310,3 +310,107 @@ def test_cli_catalogue_samples_and_sounds():
     lines, out = collect()
     assert cli.main(["sr18", "catalogue"], device=d, out=out) == 0
     assert "2 samples, 1 sounds, 1 programs" in " ".join(lines)
+
+
+# ---- recovery: boot-loader download builder (sr18_download) ---------------------------------------------------
+from jtxremote.devices import sr18_download as DL  # noqa: E402
+
+
+def _known_sector():
+    """A 128 KB sector of distinctive bytes (not all equal, so a misplaced block shows)."""
+    return bytes((i * 7 + (i >> 8)) & 0xFF for i in range(SR.SECTOR))
+
+
+def _decode_full_block(msg):
+    """Decode one download message to its full block (192 data + 4 addr + 5 zero + 0x05 + checksum)."""
+    payload = msg[1 + len(DL.HEADER):-1]
+    acc = nbits = 0
+    raw = bytearray()
+    for g in payload:
+        acc = (acc << 7) | (g & 0x7F)
+        nbits += 7
+        while nbits >= 8:
+            nbits -= 8
+            raw.append((acc >> nbits) & 0xFF)
+    return bytes(raw[:DL.BLOCK + 11])
+
+
+def test_build_recovery_covers_sector_and_round_trips():
+    sect = _known_sector()
+    base = 0x480000
+    syx = DL.build_sector_download(lambda off, n: sect[off - base:off - base + n], base)
+    msgs = DL.split_messages(syx)
+    # all standard-size messages (no oversized block that would overflow the loader -> "0k")
+    assert all(len(m) == len(msgs[0]) for m in msgs)
+    assert len(msgs[0]) <= 239
+    # reassemble (later blocks overwrite earlier; the final block overlaps its neighbour)
+    recon = bytearray(b"\xff" * SR.SECTOR)
+    covered = set()
+    for m in msgs:
+        addr, data = DL.decode_block_data(m)
+        off = addr - base
+        recon[off:off + len(data)] = data
+        covered |= set(range(off, off + len(data)))
+    assert covered == set(range(SR.SECTOR))        # full coverage
+    assert bytes(recon) == sect                    # byte-exact
+
+
+def test_recovery_block_checksum_is_full_8_bit():
+    sect = _known_sector()
+    base = 0x480000
+    syx = DL.build_sector_download(lambda off, n: sect[off - base:off - base + n], base)
+    for m in DL.split_messages(syx):
+        block = _decode_full_block(m)
+        x = 0
+        for b in block[:-1]:
+            x ^= b
+        assert block[-1] == x                      # full 8-bit XOR, not masked to 7 bits
+
+
+def test_build_recovery_requires_128k_aligned_base():
+    with pytest.raises(ValueError):
+        DL.build_sector_download(lambda off, n: b"\x00" * n, 0x480040)
+
+
+def test_verify_sha256sums(tmp_path):
+    import hashlib
+    (tmp_path / "bank_04.bin").write_bytes(b"hello")
+    h = hashlib.sha256(b"hello").hexdigest()
+    # absent file -> allowed, flagged
+    ok, note = DL.verify_sha256sums(tmp_path)
+    assert ok and "no SHA256SUMS" in note
+    # correct
+    (tmp_path / "SHA256SUMS").write_text(f"{h}  bank_04.bin\n")
+    ok, note = DL.verify_sha256sums(tmp_path)
+    assert ok and "1 file" in note
+    # corrupt
+    (tmp_path / "bank_04.bin").write_bytes(b"HELLO")
+    ok, note = DL.verify_sha256sums(tmp_path)
+    assert not ok and "mismatch" in note
+
+
+def test_cli_build_recovery_against_a_minimal_dump(tmp_path):
+    sect = _known_sector()
+    import hashlib
+    bank4 = bytearray(b"\xff" * SR.BANK_BYTES)
+    bank4[0x80000:0x80000 + SR.SECTOR] = sect            # sector 0x480000 = bank 4 @ +0x80000
+    (tmp_path / "bank_04.bin").write_bytes(bytes(bank4))
+    h = hashlib.sha256(bytes(bank4)).hexdigest()
+    (tmp_path / "SHA256SUMS").write_text(f"{h}  bank_04.bin\n")
+    out_lines = []
+    syx_path = tmp_path / "recovery.syx"
+    rc = cli.main(["sr18", "build-recovery", str(tmp_path), "0x486818", str(syx_path)], out=out_lines.append)
+    assert rc == 0 and syx_path.exists()
+    # the .syx decodes back to the sector
+    recon = bytearray(b"\xff" * SR.SECTOR)
+    for m in DL.split_messages(syx_path.read_bytes()):
+        addr, data = DL.decode_block_data(m)
+        recon[addr - 0x480000:addr - 0x480000 + len(data)] = data
+    assert bytes(recon) == sect
+
+
+def test_cli_build_recovery_refuses_a_corrupt_dump(tmp_path):
+    (tmp_path / "bank_04.bin").write_bytes(b"\x00" * SR.BANK_BYTES)
+    (tmp_path / "SHA256SUMS").write_text("deadbeef" * 8 + "  bank_04.bin\n")
+    with pytest.raises(SystemExit):
+        cli.main(["sr18", "build-recovery", str(tmp_path), "0x480000", str(tmp_path / "x.syx")], out=lambda *_: None)
