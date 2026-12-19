@@ -87,6 +87,13 @@ class RtMidiPort:
         self._out.close_port(); self._out.delete()
 
 
-def open_port(name) -> RtMidiPort:
-    """Open a MIDI port whose name contains `name` (needs the rtmidi extra)."""
+def open_port(name):
+    """Open a MIDI port whose name contains `name` (needs the rtmidi extra). `broker:SESSION` opens a session of a
+    studio MIDI broker instead, when its client (`studiotools.broker`) is installed: the same send/recv/close."""
+    if str(name).startswith("broker:"):
+        try:
+            from studiotools.broker import RemotePort
+        except ImportError as e:
+            raise SystemExit(f"{name}: broker ports need the studio's broker client (studiotools); {e}")
+        return RemotePort(str(name).split(":", 1)[1], purpose="jtx-remote")
     return RtMidiPort(name)

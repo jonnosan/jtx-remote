@@ -25,6 +25,8 @@ Some devices add their own verbs. The SR-18's read the factory sound ROM (all re
     sr18 get-sound NAME OUT_DIR/       save a sound's sample(s) as WAVs
     sr18 build-recovery DUMP ADDR OUT.syx   build a boot-loader download to rebuild a 128 KB sound-ROM sector
     sr18 send-recovery RECOVERY.syx    stream a recovery download to a unit held in "Download Ready" (hold REC)
+    sr18 firmware-build STOCK.syx OUT.syx   the V2.07 monitor firmware from your own stock 1.02 update (offline)
+    sr18 firmware-send FILE.syx        send stock 1.02 or V2.07 to a unit in "Download Ready" (hold REC)
 
 The E6400 adds `draw`, which paints the live 240x64 LCD over PEPtalk's 0x30 graphics command (transient; the next
 screen repaint clears it). It needs a port:

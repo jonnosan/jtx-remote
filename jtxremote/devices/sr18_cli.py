@@ -177,6 +177,41 @@ def send_recovery(dev, rest, out):
         f"Then power-cycle normally. If it shows 'download csum!', re-enter Download Ready and resend.")
 
 
+def firmware_build(dev, rest, out):
+    """Offline: the V2.07 monitor firmware from your own stock 1.02 update file (`sr18_firmware`)."""
+    pos, _, _ = _parse(rest, valopts=())
+    if len(pos) < 2:
+        raise SystemExit("usage: sr18 firmware-build STOCK_ld32-app-1.02.syx OUT.syx")
+    from . import sr18_firmware as FW
+    try:
+        syx = FW.build_v207(pathlib.Path(pos[0]).read_bytes())
+    except ValueError as e:
+        raise SystemExit(f"not built: {e}")
+    pathlib.Path(pos[1]).write_bytes(syx)
+    out(f"{pos[1]}: V2.07 ({len(syx)} bytes, SHA-256 {FW.V207_SHA256[:16]}..., byte for byte the documented build).\n"
+        f"To install: hold REC at power-on until 'Download Ready', then\n"
+        f"  jtx-remote --port NAME sr18 firmware-send {pos[1]}\n"
+        f"then power-cycle; `jtx-remote --port NAME sr18 ping` should answer.")
+
+
+def firmware_send(dev, rest, out):
+    """Stream a firmware update to a unit in Download Ready: only Alesis' stock 1.02 or the V2.07 build (by SHA-256),
+    so a wrong file can't be sent by accident."""
+    pos, _, _ = _parse(rest, valopts=())
+    if not pos:
+        raise SystemExit("usage: jtx-remote --port NAME sr18 firmware-send FILE.syx  (unit in Download Ready)")
+    import hashlib
+    from . import sr18_firmware as FW
+    syx = pathlib.Path(pos[0]).read_bytes()
+    sha = hashlib.sha256(syx).hexdigest()
+    what = {FW.STOCK_SHA256: "stock 1.02", FW.V207_SHA256: "V2.07"}.get(sha)
+    if what is None:
+        raise SystemExit(f"refused: {pos[0]} is neither stock 1.02 nor V2.07 (SHA-256 {sha[:16]}...)")
+    out(f"sending {what} ({len(D_msgs := FW.D.split_messages(syx))} messages) — do not touch the unit or the cable")
+    n = FW.stream_update(dev.port, syx, progress=lambda k, t: out(f"  {k}/{t}"))
+    out(f"sent {n} messages. The unit writes as it receives; when its display settles, power-cycle it.")
+
+
 def verbs():
     """name -> (needs_port, handler). catalogue/get-* are live read-only (Monitor); build-recovery is offline;
     send-recovery streams to the boot loader."""
@@ -186,4 +221,6 @@ def verbs():
         "get-sound": (True, get_sound),
         "build-recovery": (False, build_recovery),
         "send-recovery": (True, send_recovery),
+        "firmware-build": (False, firmware_build),
+        "firmware-send": (True, firmware_send),
     }
