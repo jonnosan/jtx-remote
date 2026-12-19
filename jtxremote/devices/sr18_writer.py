@@ -188,10 +188,26 @@ def plan_install(dump_dir, upload_dir, keymaps):
     return reader, [(s, bytes(targets[s])) for s in order], edits
 
 
-def install(d, dump_dir, upload_dir, keymaps, log=print):
+def known_images(dump_dir, builds) -> dict:
+    """hash -> sector image, for every sector of the given earlier builds [(upload_dir, keymaps)]: a sector that
+    hashes as one of them needn't be read back over MIDI (~110 s a sector) to be rewritten."""
+    out = {}
+    for up, km in builds:
+        for _, img in plan_install(dump_dir, up, km)[1]:
+            out[hash16(img)] = img
+    return out
+
+
+def _base(d, sabs, known):
+    return known.get(nor_hash(d, sabs)) or peek_sector(d, sabs)
+
+
+def install(d, dump_dir, upload_dir, keymaps, log=print, was=()):
     """Write the bank into the sound ROM. Any sector of the sound ROM that differs from both the dump and this
-    plan (an earlier song's) is read back and put back to the dump first, so nothing of it is left playing."""
+    plan (an earlier song's) is put back to the dump first, so nothing of it is left playing; `was` names the
+    earlier builds, so their sectors are recognised by hash instead of read back."""
     reader, plan, edits = plan_install(dump_dir, upload_dir, keymaps)
+    known = known_images(dump_dir, was)
     load_writer(d)
     target = dict(plan)
     t0 = time.monotonic()
@@ -206,28 +222,30 @@ def install(d, dump_dir, upload_dir, keymaps, log=print):
     log(f"  {len(todo)} sector(s) to write, {len([s for s in stale if s not in target])} of an earlier song to put "
         f"back ({time.monotonic() - t0:.0f} s)")
     for sabs in [s for s in stale if s not in target and s != TOC_SECTOR]:
-        rmw_sector(d, sabs, reader.read(sabs, SECTOR), peek_sector(d, sabs), log)
+        rmw_sector(d, sabs, reader.read(sabs, SECTOR), _base(d, sabs, known), log)
     for k, sabs in enumerate(todo, 1):
         h = nor_hash(d, sabs)
-        base = reader.read(sabs, SECTOR) if h == hash16(reader.read(sabs, SECTOR)) else peek_sector(d, sabs)
+        base = reader.read(sabs, SECTOR) if h == hash16(reader.read(sabs, SECTOR)) else _base(d, sabs, known)
         log(f"[{k}/{len(todo)}] {sabs:#09x}{'  (sound directory)' if sabs == TOC_SECTOR else ''}")
         rmw_sector(d, sabs, target[sabs], base, log)
     if TOC_SECTOR in stale and TOC_SECTOR not in target:
-        rmw_sector(d, TOC_SECTOR, reader.read(TOC_SECTOR, SECTOR), peek_sector(d, TOC_SECTOR), log)
+        rmw_sector(d, TOC_SECTOR, reader.read(TOC_SECTOR, SECTOR), _base(d, TOC_SECTOR, known), log)
     d.select_bank(0)
     log(f"done in {time.monotonic() - t0:.0f} s. The unit plays the new samples after a power-cycle.")
 
 
-def factory_rom(d, dump_dir, go=False, log=print):
-    """Every sound-ROM sector that differs from the dump is put back to it (read back first). `go=False`: report."""
+def factory_rom(d, dump_dir, go=False, log=print, was=()):
+    """Every sound-ROM sector that differs from the dump is put back to it (`was`: as in `install`; otherwise read
+    back first). `go=False`: report only."""
     reader = DumpReader(dump_dir)
+    known = known_images(dump_dir, was)
     load_writer(d)
     t0 = time.monotonic()
     bad = [s for s in range(SOUNDROM_LO, NOR_END, SECTOR) if nor_hash(d, s) != hash16(reader.read(s, SECTOR))]
     log(f"{len(bad)} sound-ROM sector(s) differ from the dump ({time.monotonic() - t0:.0f} s)")
     if go:
         for s in [x for x in bad if x != TOC_SECTOR] + [x for x in bad if x == TOC_SECTOR]:
-            rmw_sector(d, s, reader.read(s, SECTOR), peek_sector(d, s), log)
+            rmw_sector(d, s, reader.read(s, SECTOR), _base(d, s, known), log)
     d.select_bank(0)
     return bad
 

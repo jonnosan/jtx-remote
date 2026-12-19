@@ -227,15 +227,30 @@ def _unit(dev, out, warmup=60.0):
     return dev
 
 
+def _was(rest):
+    """Every `--was BUILD_DIR` (repeatable) -> [(upload_dir, keymaps)]."""
+    out = []
+    for i, a in enumerate(rest):
+        if a == "--was" and i + 1 < len(rest):
+            b = pathlib.Path(rest[i + 1])
+            out.append((_upload_of(b), b / "keymaps_nor.tsv"))
+    return out
+
+
+def _upload_of(build):
+    return build.parent / "render" / ("upload_" + build.name.split("_", 1)[1])
+
+
 def install(dev, rest, out):
     """Write a song's samples and keymaps into the sound ROM (`sr18song build` made BUILD_DIR)."""
-    pos, flags, vals = _parse(rest, valopts=("--dump", "--upload"))
+    pos, flags, vals = _parse(rest, valopts=("--dump", "--upload", "--was"))
     if not pos or not vals.get("--dump"):
-        raise SystemExit("usage: sr18 install BUILD_DIR --dump SOUND_ROM_DUMP [--upload UPLOAD_DIR] [--go]")
+        raise SystemExit("usage: sr18 install BUILD_DIR --dump SOUND_ROM_DUMP [--upload UPLOAD_DIR] "
+                         "[--was EARLIER_BUILD_DIR ...] [--go]")
     from . import sr18_download as D
     from . import sr18_writer as W
     build = pathlib.Path(pos[0])
-    upload = pathlib.Path(vals.get("--upload") or build.parent / "render" / ("upload_" + build.name.split("_", 1)[1]))
+    upload = pathlib.Path(vals["--upload"]) if vals.get("--upload") else _upload_of(build)
     ok, note = D.verify_sha256sums(vals["--dump"])
     out(note)
     if not ok:
@@ -246,21 +261,21 @@ def install(dev, rest, out):
     if "--go" not in flags:
         out("plan only; add --go to write (sequencer stopped, no notes sent meanwhile)")
         return
-    W.install(_unit(dev, out), vals["--dump"], upload, build / "keymaps_nor.tsv", log=out)
+    W.install(_unit(dev, out), vals["--dump"], upload, build / "keymaps_nor.tsv", log=out, was=_was(rest))
 
 
 def factory_rom(dev, rest, out):
     """Compare the whole sound ROM with the dump; with --go put every sector that differs back."""
-    _, flags, vals = _parse(rest, valopts=("--dump",))
+    _, flags, vals = _parse(rest, valopts=("--dump", "--was"))
     if not vals.get("--dump"):
-        raise SystemExit("usage: sr18 factory-rom --dump SOUND_ROM_DUMP [--go]")
+        raise SystemExit("usage: sr18 factory-rom --dump SOUND_ROM_DUMP [--was BUILD_DIR ...] [--go]")
     from . import sr18_download as D
     from . import sr18_writer as W
     ok, note = D.verify_sha256sums(vals["--dump"])
     out(note)
     if not ok:
         raise SystemExit("refusing: the dump fails its checksums")
-    W.factory_rom(_unit(dev, out), vals["--dump"], go="--go" in flags, log=out)
+    W.factory_rom(_unit(dev, out), vals["--dump"], go="--go" in flags, log=out, was=_was(rest))
 
 
 def restore(dev, rest, out):

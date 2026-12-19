@@ -32,7 +32,8 @@ On V2.07 the SR-18 also takes a song from `sr18song build` and plays it, with no
 
     sr18 install BUILD_DIR --dump DIR [--go]   the song's samples and keymaps into the sound ROM
     sr18 restore RESTORE.syx [--go]    the song's patterns, Drum Sets and song into the user memory
-    sr18 factory-rom --dump DIR [--go] compare the sound ROM with the dump; --go puts it back
+    sr18 factory-rom --dump DIR [--was BUILD_DIR] [--go]   compare the sound ROM with the dump; --go puts it
+                                       back (--was: a song's build, so its sectors needn't be read back first)
     sr18 play [--pattern] | stop       the song (or pattern) from the top, on the unit's tempo
     sr18 screen | press KEY            read the screen; press SONG, STOP, DRUMSET, ...
 

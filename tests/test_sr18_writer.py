@@ -191,3 +191,19 @@ def test_panel_song_mode_play_stop_and_refused_key():
     assert not p.running()
     with pytest.raises(W.WriteError, match="frozen"):
         p.press(9)
+
+
+def test_factory_rom_uses_a_known_build_instead_of_reading_back(monkeypatch):
+    dump = _dump()
+    s = W.SOUNDROM_LO + SECTOR
+    img = bytearray(dump[s:s + SECTOR])
+    img[11] ^= 0xFF
+    live = bytearray(dump)
+    live[s:s + SECTOR] = img
+    monkeypatch.setattr(W, "DumpReader", lambda _: Reader(dump))
+    monkeypatch.setattr(W, "NOR_END", NOR_SIZE)
+    monkeypatch.setattr(W, "plan_install", lambda *a: (Reader(dump), [(s, bytes(img))], []))
+    monkeypatch.setattr(W, "peek_sector", lambda *a: pytest.fail("read back a known sector"))
+    u = Fake(live)
+    W.factory_rom(u, "dump", go=True, log=lambda *_: None, was=[("up", "km")])
+    assert bytes(u.nor) == dump

@@ -29,7 +29,7 @@ A plugin per device declares which of three capabilities the unit exposes:
 | `orbit9090` | ✓ | | | E-mu Orbit 9090 (V2), its **stock** front panel (6 switches + a 2×16 character screen with a cursor and LEDs). No `map` (it has no screen-event tee); the data wheel is the `down`/`up` keys |
 | `e6400` | ✓ | ✓ | ✓ | E-mu E6400 and its Classic E4 siblings. Panel (press keys, read the 240×64 screen, `draw` to it, `map` the unit's own key presses) on **stock EOS 4.62** — E-mu's [PEPtalk](https://github.com/jonnosan/jtx-undocumented-midi-details/tree/main/e6400) protocol, prior art credited there; the monitor on **EOS 4.63** (`flash` builds that image from your stock 4.62 floppy). No `chord` (the panel has no key-combination surface) |
 | `dsp1000p` | | ✓ | ✓ | Behringer DSP1000P (Virtualizer Pro), via our **firmware 2.0** (an EPROM swap: `flash` builds the image to burn from *your own* REV 1.0a read, D3/D4-exchanged for the board, `--27c512` for a doubled 64 KB image). Monitor over IRAM, code, the EEPROM and the DSP's coefficients (flat addresses `space << 16 \| addr`); `status` (version, tempo, sync page, effect), `meters` (the 2.0 meter stream). 2.0 itself adds tempo sync, synced LFOs, freeze, tap tempo: see the write-up |
-| `sr18` | | ✓ | | Alesis SR-18 (and the shared-board Akai XR20), via the **1.02-M1** monitor patch (ping/peek/poke/call). Adds a remote per-layer MIDI-channel set the stock unit has no path to (`channel`/`set_channel`, `--persist`/`save_setup` writing the serial-flash setup), and **reads the factory sound ROM** — `read_bank`/`read_flash` plus `catalogue`/`get-sample`/`get-sound`, which decode the 32 MB banked NOR into samples, sounds and kits and export a sample as WAV. Built from the firmware image and our own RE. RemotePanel (key inject + screen read) and a Firmware capability (reflash-over-MIDI + watchdog self-reboot, both proven on hardware) are next to fold in |
+| `sr18` | | ✓ | | Alesis SR-18 (and the shared-board Akai XR20), via the **1.02-M1** monitor patch (ping/peek/poke/call). Adds a remote per-layer MIDI-channel set the stock unit has no path to (`channel`/`set_channel`, `--persist`/`save_setup` writing the serial-flash setup), and **reads the factory sound ROM** — `read_bank`/`read_flash` plus `catalogue`/`get-sample`/`get-sound`, which decode the 32 MB banked NOR into samples, sounds and kits and export a sample as WAV. Built from the firmware image and our own RE. Builds the V2.07 firmware from your stock update and sends it (`firmware-build`/`firmware-send`), writes a song's samples into the sound ROM and its patterns into the user memory (`install`/`restore`), and runs the panel remotely (`screen`, `press`, `play`, `stop`): see "Songs for the SR-18" |
 
 More to come. (The E6400 was previously the standalone
 [e6400-remote](https://github.com/jonnosan/e6400-remote), now folded in here; that project is frozen.)
@@ -102,7 +102,9 @@ jtx-remote pyramid flash-help
 
 `flash` only ever **builds** an image on your computer from your own stock image — it checks the stock by SHA-256,
 applies our delta, and checks the result. It does not touch the device; you flash it yourself the normal way, and
-your stock image is always your way back. No manufacturer firmware is distributed here.
+your stock image is always your way back. No manufacturer firmware is distributed here. The SR-18's `firmware-build` works the
+same way, and `firmware-send` sends only that build or Alesis' stock file, to a unit you have put in its boot
+loader's download mode.
 
 ## Bank and disk files (a library, not a CLI)
 
@@ -141,7 +143,7 @@ MUTE plus an instrument mutes it live:
 
 ```sh
 pip install "jtx-remote[songkit]"
-sr18song all songs/deck-the-halls.toml --dump MY_SR18_DUMP/     # fetch, grid, stock, render, qa, slots
+sr18song all songs/deck-the-halls.toml --dump MY_SR18_DUMP/     # fetch, grid, stock, render, qa, slots, build
 ```
 
 | Step | What it does |
@@ -152,15 +154,44 @@ sr18song all songs/deck-the-halls.toml --dump MY_SR18_DUMP/     # fetch, grid, s
 | `render` | Transcribes the drums per bar and cuts and groups the hits. Simulates the SR-18 playing the song (`demo_<variant>.wav`). Writes the upload set: samples, `manifest.tsv`, `keymaps.tsv` and `plan.json`. |
 | `qa` | Compares the render with the record: per bar, per 16th, and voice timing. |
 | `slots` | Picks the factory sample each new one overwrites, and counts the flash sectors that rewrites. |
+| `build` | Writes `build_<variant>/`: `restore.syx` (one user pattern and Drum Set per song pattern, and the song) and `keymaps_nor.tsv` (the factory sounds whose keymaps now point at the new samples). |
+
+### Putting it on the unit, from stock
+
+Everything goes over MIDI, with nobody at the unit except to hold REC at one power-on. `--port` is the MIDI
+interface the SR-18 is on (`jtx-remote --list-ports`); WORK is the song's work folder (`work/<song>/`).
+
+```sh
+# 1. the V2.07 monitor firmware, built from Alesis' own 1.02 update (checked by SHA-256, both ways)
+jtx-remote sr18 firmware-build ld32-app-1.02.syx v207.syx
+#    hold REC while powering on until "Download Ready", then (about 4 minutes):
+jtx-remote --port "MIDI" sr18 firmware-send v207.syx
+#    power-cycle; the monitor should answer:
+jtx-remote --port "MIDI" sr18 ping
+
+# 2. the samples and keymaps into the sound ROM (about 1-2 minutes a sector; sequencer stopped)
+jtx-remote --port "MIDI" sr18 install WORK/build_all_lines_22k --dump MY_SR18_DUMP/ --go
+# 3. the patterns, Drum Sets and song into the user memory (replaces every user pattern, song and Drum Set)
+jtx-remote --port "MIDI" sr18 restore WORK/build_all_lines_22k/restore.syx --go
+#    power-cycle, so the unit loads both
+
+# 4. play it
+jtx-remote --port "MIDI" sr18 play        # song mode, from the top, on the unit's tempo
+jtx-remote --port "MIDI" sr18 stop
+```
+
+Without `--go`, `install` and `restore` only check their files and print the plan. `install` puts back to the dump
+any sector an earlier song left (`--was` that song's build folder spares reading those back first), and
+`sr18 factory-rom --dump MY_SR18_DUMP/ --go` puts the whole sound ROM back. Each sector is checked on the unit by
+hash before it is erased and after it is written. The way back to stock firmware is `firmware-send` with
+Alesis' own `ld32-app-1.02.syx`.
 
 Everything song-specific is in the song file (`songs/*.toml`): the source, its licence and credit, and any
 measured value you want to pin. The files under `songs/` are free to share. "Deck the Halls B" is Kevin MacLeod's
 (incompetech.com), CC BY 4.0, so its cut samples and built data may be shared with the credit. Nothing from the
 SR-18's factory ROM is shipped: the stock sounds come from your own unit's dump. demucs shifts its input by a random amount on every run, so two runs split slightly differently and
 build slightly different data. Keep the stems you listened to, and share the built files rather than counting on
-a rebuild matching them byte for byte. Writing to the unit is a separate,
-slow step, about 2–3 minutes for each 128 KB flash sector, and the uploaded samples overwrite factory ones. Keep
-your dump.
+a rebuild matching them byte for byte. The uploaded samples overwrite factory ones: keep your dump.
 
 ## Status
 
