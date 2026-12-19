@@ -149,8 +149,9 @@ def run(cfg, work: pathlib.Path, stock: pathlib.Path, only=None):
                 continue
             m = Sd[name][pbi].mean(0)
             m = m / m.max()
+            vote = float(cfg["drums"].get("hat_vote", 0.5)) if name == "hat" else 0.5
             for s in range(16):
-                if m[s] >= 0.5:
+                if m[s] >= vote:
                     for b in pbi:
                         drum[name][b, s] = min(1.0, m[s] * 10 ** ((BL[name][b] - np.median(BL[name][BL[name] > -60])) / 20))
         if not pb:
@@ -164,6 +165,56 @@ def run(cfg, work: pathlib.Path, stock: pathlib.Path, only=None):
         for b in bars:
             if b not in pb:
                 drum["clap"][b] = 0
+
+    # --- groove (opt-in, [drums] groove = true): the record's hat feel ---
+    # Timing: each hat onset's offset from its 16th on the drift-corrected grid, as a fraction of a 16th, median per
+    # 16th-in-the-beat, relative to the on-beat 16th; in sequencer ticks (24 per 16th) so it holds at any tempo.
+    # Velocity: each transcribed hat's peak in the hat band against the loud hats (95th percentile), not the onset
+    # vote, so accents and ghost notes keep their levels. (Pump Up The Jam's intro: a late, accented downbeat hat
+    # and a ghost on the 16th after it, 19 Dec 2026.)
+    GROOVE = {k: [0, 0, 0, 0] for k in ["kick", "hat", "clap"]}
+    GROOVE_SEC = {}                             # 4-bar section -> the hat's ticks there (overrides GROOVE["hat"])
+
+    def gtick(voice, b, s_):
+        if voice == "hat" and b // 4 in GROOVE_SEC:
+            return GROOVE_SEC[b // 4][s_ % 4]
+        return GROOVE[voice][s_ % 4]
+    if cfg["drums"].get("groove"):
+        HB = band(L["drums"], 7000, None)
+        # timing from each transcribed hat's PEAK at full rate (44.1 kHz: the 7 kHz band keeps its top), within
+        # +-40 ms of its 16th; onset times at the 22 kHz analysis rate understated an intro's push (19 Dec 2026)
+        HF = librosa.load(stems / "drums.wav", sr=SR0, mono=True)[0]
+        HF = ss.sosfiltfilt(ss.butter(4, 7000, "hp", fs=SR0, output="sos"), HF)
+        offs = {}                          # (4-bar section, 16th in the beat) -> offsets in 16ths
+        for b in range(NBARS):
+            for s_ in range(16):
+                if not drum["hat"][b, s_]:
+                    continue
+                t = t_of(b, s_)
+                a = int((t - 0.04) * SR0)
+                w = np.abs(HF[max(0, a):a + int(0.08 * SR0)])
+                if len(w):
+                    offs.setdefault((b // 4, s_ % 4), []).append((np.argmax(w) / SR0 - 0.04) / (BEAT0 / 4))
+
+        def ticks(sel):
+            med = [float(np.median(sel[k])) if len(sel[k]) else 0.0 for k in range(4)]
+            return [int(round((med[k] - med[0]) * 24)) for k in range(4)]
+        allk = {k: [x for (sec, k_), v in offs.items() if k_ == k for x in v] for k in range(4)}
+        GROOVE["hat"] = ticks(allk)
+        for sec in sorted({sec for sec, _ in offs}):    # a 4-bar section's own feel where it has enough hats
+            sk = {k: offs.get((sec, k), []) for k in range(4)}
+            if all(len(sk[k]) >= 8 for k in range(4)):
+                GROOVE_SEC[sec] = ticks(sk)
+        amp = np.zeros((NBARS, 16))
+        for b in range(NBARS):
+            for s_ in range(16):
+                t = t_of(b, s_)
+                a = int(max(0, t - 0.035) * SR)
+                amp[b, s_] = np.abs(HB[a:a + int(0.07 * SR)]).max()
+        on_h = drum["hat"] > 0
+        if on_h.any():
+            ref = np.percentile(amp[on_h], 95) + 1e-12
+            drum["hat"][on_h] = np.clip(amp[on_h] / ref, 0.05, 1.0)
 
     # --- full-rate stems, one-shots ---
     L_full = {k: librosa.load(stems / f"{k}.wav", sr=SR0, mono=True)[0] for k in PARTS}
@@ -515,7 +566,7 @@ def run(cfg, work: pathlib.Path, stock: pathlib.Path, only=None):
                 if drum["kick"][b, s]:
                     play(buf["kick"], kick16, kr, t, drum["kick"][b, s])
                 if drum["hat"][b, s]:
-                    play(buf["hat"], hat16, R22, t, drum["hat"][b, s])
+                    play(buf["hat"], hat16, R22, t + gtick("hat", b, s) * TICK, drum["hat"][b, s])
                 if drum["clap"][b, s] and clap16 is not None:
                     play(buf["clap"], clap16, R22, t, drum["clap"][b, s])
         for i, h in enumerate(hits):
@@ -562,11 +613,11 @@ def run(cfg, work: pathlib.Path, stock: pathlib.Path, only=None):
             for s in range(16):
                 t = b * BAR + s * BEAT / 4
                 if drum["kick"][b, s]:
-                    play(DT["kick"], kick16, kr, t + DELAY["kick"] * TICK, drum["kick"][b, s])
+                    play(DT["kick"], kick16, kr, t + (DELAY["kick"] + gtick("kick", b, s)) * TICK, drum["kick"][b, s])
                 if drum["hat"][b, s]:
-                    play(DT["hat"], hat16, R22, t + DELAY["hat"] * TICK, drum["hat"][b, s])
+                    play(DT["hat"], hat16, R22, t + (DELAY["hat"] + gtick("hat", b, s)) * TICK, drum["hat"][b, s])
                 if drum["clap"][b, s] and clap16 is not None:
-                    play(DT["clap"], clap16, R22, t + DELAY["clap"] * TICK, drum["clap"][b, s])
+                    play(DT["clap"], clap16, R22, t + (DELAY["clap"] + gtick("clap", b, s)) * TICK, drum["clap"][b, s])
         dstem = L_full["drums"][:span]
         for k, lo, hi in [("kick", None, 120), ("hat", 7000, None), ("clap", 1200, 4000)]:
             r = bandrms(DT[k], OUT_SR, lo, hi)
@@ -624,7 +675,8 @@ def run(cfg, work: pathlib.Path, stock: pathlib.Path, only=None):
                     tick = (b - b0) * 384 + s * 24
                     for pad, voice in [(0, "kick"), (1, "hat"), (2, "clap")]:
                         if drum[voice][b, s]:
-                            dr.append([tick + DELAY[voice], pad, max(1, round(127 * drum[voice][b, s]))])
+                            t_ = min(max(0, tick + DELAY[voice] + gtick(voice, b, s)), nb * 384 - 1)
+                            dr.append([t_, pad, max(1, round(127 * drum[voice][b, s]))])
             for i, h in enumerate(hits):
                 if h in in_seg:
                     nxt = hits[i + 1]["pos"] if i + 1 < len(hits) else h["pos"] + 4
@@ -658,6 +710,10 @@ def run(cfg, work: pathlib.Path, stock: pathlib.Path, only=None):
     lines.append(f"events: kick {int((drum['kick'] > 0).sum())}, hat {int((drum['hat'] > 0).sum())}, clap {int((drum['clap'] > 0).sum())}, "
                  f"BASS hits {len(hits)} from {len(groups)} samples, vocal triggers {len(voc)}"
                  + ("" if use_vox else f" (vocals off: the vocal stem is {vshare*100:.1f}% of the mix)"))
+    if cfg["drums"].get("groove"):
+        lines.append(f"groove: hat ticks per 16th in the beat, song {GROOVE['hat']}, by 4-bar section "
+                     f"{ {sec * 4 + 1: v for sec, v in GROOVE_SEC.items()} } (24 ticks = a 16th); hat velocity from "
+                     f"loudness; hat_vote {cfg['drums'].get('hat_vote', 0.5)}")
     lines.append(f"one-shots: kick {KICK} (stock); hat the crispest of {len(_hh)} hat hits; clap from bar/step {clap_src}")
     lines += ["", "bar-by-bar (16 steps: K kick, C clap, H hat; BASS hits in the bar):"]
     for b in range(NBARS):

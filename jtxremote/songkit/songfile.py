@@ -4,7 +4,9 @@
 [grid]    optional overrides of what `grid` measures: bpm (the record's), beat0 (s, the first downbeat), bars,
           downbeat (0-3: which beat of the kick fit is beat 1)
 [play]    bpm (the SR-18's tempo; default the record's, rounded), lead_bars (a lead-in bar for a pickup)
-[drums]   kick = a stock "Sound__sampleid"; hat, clap = "auto" or where to cut them from
+[drums]   kick = a stock "Sound__sampleid"; hat, clap = "auto" or where to cut them from; groove = true carries the
+          record's hat feel (per-16th-in-the-beat timing in ticks, per-hit velocity from loudness); hat_vote = the
+          share of a block's strongest hat onset a step needs to count (default 0.5; lower keeps ghost notes)
 [hits]    the BASS line's sampled hits: grouping thresholds, exact_bars, zones per keymap, key0
 [vocals]  enabled ("auto": on when the vocal stem carries the song), gate_db, max_seconds
 [delay_ticks]  per-voice delay in sequencer ticks (96 per quarter note)
@@ -23,7 +25,7 @@ DEFAULTS = {
     "source": {"title": "", "credit": "", "licence": "", "url": "", "sha256": "", "bpm_hint": 120.0},
     "grid": {"bpm": None, "beat0": None, "bars": None, "downbeat": None},
     "play": {"bpm": None, "lead_bars": 1},
-    "drums": {"kick": "TekKik1__ac4f5f64", "hat": "auto", "clap": "auto"},
+    "drums": {"kick": "TekKik1__ac4f5f64", "hat": "auto", "clap": "auto", "groove": False, "hat_vote": 0.5},
     "hits": {"thr": 0.6, "chroma_thr": 0.97, "floor_db": -48.0, "exact_bars": 8, "zones": 16, "pattern_bars": 8,
              "key0": 40},
     "vocals": {"enabled": "auto", "gate_db": -38.0, "max_seconds": 6.0},
