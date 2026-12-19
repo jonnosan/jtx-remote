@@ -176,6 +176,7 @@ def run(cfg, work: pathlib.Path, stock: pathlib.Path, only=None):
     GROOVE_SEC = {}                             # 4-bar section -> the hat's ticks there (overrides GROOVE["hat"])
 
     def gtick(voice, b, s_):
+        voice = "hat" if voice == "ohat" else voice       # the open hat plays on the hats' feel
         if voice == "hat" and b // 4 in GROOVE_SEC:
             return GROOVE_SEC[b // 4][s_ % 4]
         return GROOVE[voice][s_ % 4]
@@ -200,10 +201,10 @@ def run(cfg, work: pathlib.Path, stock: pathlib.Path, only=None):
             med = [float(np.median(sel[k])) if len(sel[k]) else 0.0 for k in range(4)]
             return [int(round((med[k] - med[0]) * 24)) for k in range(4)]
         allk = {k: [x for (sec, k_), v in offs.items() if k_ == k for x in v] for k in range(4)}
-        GROOVE["hat"] = ticks(allk)
+        GROOVE["hat"] = ticks(allk) if cfg["drums"].get("groove_timing", True) else [0, 0, 0, 0]
         for sec in sorted({sec for sec, _ in offs}):    # a 4-bar section's own feel where it has enough hats
             sk = {k: offs.get((sec, k), []) for k in range(4)}
-            if all(len(sk[k]) >= 8 for k in range(4)):
+            if all(len(sk[k]) >= 8 for k in range(4)) and cfg["drums"].get("groove_timing", True):
                 GROOVE_SEC[sec] = ticks(sk)
         amp = np.zeros((NBARS, 16))
         for b in range(NBARS):
@@ -313,6 +314,65 @@ def run(cfg, work: pathlib.Path, stock: pathlib.Path, only=None):
 
     hat_y = norm(max(_hh, key=sharpness))
     hat_y[-int(0.01 * SR0):] *= np.linspace(1, 0, int(0.01 * SR0))
+
+    # --- open hat (opt-in): [drums] open_hat = "Sound__sampleid" (a stock open hat, like the kick) ---
+    # Per 4-bar section and 16th in the beat, the hat band 80 ms after each hat's peak against the peak: a closed
+    # hat is gone (< -20 dB), an open one still rings. Positions whose median is above open_db move to the "ohat"
+    # voice (DRUM pad 4). With choke (default on) the closed and open hat pads share an assign group, so the next
+    # hat cuts the open one, as a hi-hat does; the render does the same. (Pump Up The Jam: the open hat on the
+    # offbeat 16th through the main body, cut ~100 ms later; one closed-hat sample lost the house lift. 19 Dec 2026.)
+    drum["ohat"] = np.zeros((NBARS, 16))
+    OHAT, OPEN_SEC, ohat_x = cfg["drums"].get("open_hat"), {}, None
+    if OHAT:
+        # Per 4-bar section and 16th in the beat: the hat band's AVERAGED envelope after the hits' peaks, and the
+        # time it takes to fall 20 dB. Averaging matters: in a dense hat band (shakers, a ringing open hat) single
+        # quiet hits give no reliable decay. The position that rings longest in a section is open if it rings at
+        # least open_ms; one per section (a 909's closed hat chokes its open hat, so a longer ring on the next 16th
+        # is the open hat carrying on). (Pump Up The Jam, 19 Dec 2026: open on the offbeat in bars 13-16, 21-24,
+        # 29-40, 49-56, 73-84; 40-90 ms elsewhere.)
+        OPEN_MS = float(cfg["drums"].get("open_ms", 95))
+        OPEN_STEPS = [int(x) - 1 for x in cfg["drums"].get("open_steps", [2, 3, 4])]   # 16ths in the beat, 1-based
+        HO = hp(L_full["drums"], 7000)
+        fl = SR0 // 1000
+        for sec in range(0, NBARS // 4 + 1):
+            t20 = {}
+            for k in OPEN_STEPS:
+                envs = []
+                for b in range(sec * 4, min(sec * 4 + 4, NBARS)):
+                    for bt in range(4):
+                        s_ = bt * 4 + k
+                        if not drum["hat"][b, s_]:
+                            continue
+                        a = max(0, int((t_of(b, s_) - 0.01) * SR0))
+                        w = np.abs(HO[a:a + int(0.04 * SR0)])
+                        if not len(w) or w.max() <= 0:
+                            continue
+                        p_ = a + int(np.argmax(w))
+                        seg = np.abs(HO[p_:p_ + 150 * fl])
+                        if len(seg) == 150 * fl:
+                            e = seg.reshape(150, fl).max(1)
+                            envs.append(e / (e[0] + 1e-12))
+                if len(envs) >= 4:
+                    m_ = np.convolve(np.mean(envs, 0), np.ones(10) / 10, mode="same")   # 10 ms smoothing
+                    db = 20 * np.log10(m_ / (m_[:5].max() + 1e-12) + 1e-9)
+                    t20[k] = 150
+                    lo = 0.0
+                    for i, v in enumerate(db):      # down to -20 dB, or (after 60 ms) a 6 dB rise: the next hit
+                        lo = min(lo, v)
+                        if v < -20 or (i > 60 and v > lo + 6):
+                            t20[k] = i
+                            break
+            if t20:
+                k = max(t20, key=t20.get)
+                if t20[k] >= OPEN_MS:
+                    OPEN_SEC[(sec, k)] = t20[k]
+        for b in range(NBARS):
+            for s_ in range(16):
+                if drum["hat"][b, s_] and (b // 4, s_ % 4) in OPEN_SEC:
+                    drum["ohat"][b, s_], drum["hat"][b, s_] = drum["hat"][b, s_], 0.0
+        ox, osr = sf.read(stock / f"{OHAT}.wav", always_2d=True)
+        ohat_x = (ox.mean(1), osr)
+    CHOKE_HAT = bool(cfg["drums"].get("choke", True))
     cc = cfg["drums"]["clap"]
     if cc == "auto":    # the clap with the least kick under it
         cand = [(b, s) for b in range(NBARS) for s in (4, 12) if drum["clap"][b, s]][:32]
@@ -549,6 +609,17 @@ def run(cfg, work: pathlib.Path, stock: pathlib.Path, only=None):
     parts_ref["other"] = np.sqrt(np.mean((L_full["other"] + L_full["bass"])[:span] ** 2))
     R22 = hdr_rate(22050)
     hat16, _ = to_upload(hat_y, SR0, R22)
+    ohat16 = np.round(np.clip(ohat_x[0], -1, 1) * 32767).astype(np.int16) if ohat_x is not None else None
+    ohat_r = ohat_x[1] if ohat_x is not None else None
+
+    def hat_cut(b, s_):
+        """With choke: seconds until the next closed or open hat, which cuts this open one (None: no cut)."""
+        if not CHOKE_HAT:
+            return None
+        for n_ in range(b * 16 + s_ + 1, NBARS * 16):
+            if drum["hat"][n_ // 16, n_ % 16] or drum["ohat"][n_ // 16, n_ % 16]:
+                return (n_ - (b * 16 + s_)) * BEAT / 4
+        return None
     clap16 = to_upload(clap_y, SR0, R22)[0] if clap_y is not None else None
     kick16 = np.round(kick * 32767).astype(np.int16)
     og16 = [to_upload(g["y"], SR0, R22)[0] for g in groups]
@@ -567,6 +638,8 @@ def run(cfg, work: pathlib.Path, stock: pathlib.Path, only=None):
                     play(buf["kick"], kick16, kr, t, drum["kick"][b, s])
                 if drum["hat"][b, s]:
                     play(buf["hat"], hat16, R22, t + gtick("hat", b, s) * TICK, drum["hat"][b, s])
+                if drum["ohat"][b, s] and ohat16 is not None:
+                    play(buf["hat"], ohat16, ohat_r, t + gtick("ohat", b, s) * TICK, drum["ohat"][b, s], cut=hat_cut(b, s))
                 if drum["clap"][b, s] and clap16 is not None:
                     play(buf["clap"], clap16, R22, t, drum["clap"][b, s])
         for i, h in enumerate(hits):
@@ -605,7 +678,7 @@ def run(cfg, work: pathlib.Path, stock: pathlib.Path, only=None):
         rate = hdr_rate(V["rate"])
         total = int((NBARS * BAR + LEAD + 4) * OUT_SR)
         T = {p: np.zeros(total, np.float32) for p in PARTS}
-        DT = {k: np.zeros(total, np.float32) for k in ["kick", "hat", "clap"]}
+        DT = {k: np.zeros(total, np.float32) for k in ["kick", "hat", "clap", "ohat"]}
         vset = [x for x in voc if V["vocals"] == "all" or (V["vocals"] == "repeated" and x[1] in repeated_ids)]
         used_v = sorted({x[1] for x in vset})
         v16 = {k: [(o2, to_upload(p, SR0, rate)[0]) for o2, p in vox_parts[k]] for k in used_v}
@@ -618,6 +691,10 @@ def run(cfg, work: pathlib.Path, stock: pathlib.Path, only=None):
                     play(DT["hat"], hat16, R22, t + (DELAY["hat"] + gtick("hat", b, s)) * TICK, drum["hat"][b, s])
                 if drum["clap"][b, s] and clap16 is not None:
                     play(DT["clap"], clap16, R22, t + (DELAY["clap"] + gtick("clap", b, s)) * TICK, drum["clap"][b, s])
+                if drum["ohat"][b, s] and ohat16 is not None:
+                    play(DT["ohat"], ohat16, ohat_r, t + (DELAY["hat"] + gtick("ohat", b, s)) * TICK, drum["ohat"][b, s],
+                         cut=hat_cut(b, s))
+        DT["hat"] = DT["hat"] + DT.pop("ohat")    # one level match for the hat band: closed and open together
         dstem = L_full["drums"][:span]
         for k, lo, hi in [("kick", None, 120), ("hat", 7000, None), ("clap", 1200, 4000)]:
             r = bandrms(DT[k], OUT_SR, lo, hi)
@@ -662,6 +739,8 @@ def run(cfg, work: pathlib.Path, stock: pathlib.Path, only=None):
         km = ["pattern\tfirst_bar\tbars\tzone\tkey\troot\tlevel\tsample"]
         plan = {"song": cfg["source"]["title"], "credit": cfg["source"]["credit"], "bpm": BPM, "lead_bars": cfg["play"]["lead_bars"],
                 "ticks_per_quarter": 96, "kick": KICK, "patterns": []}
+        if OHAT:
+            plan["ohat"] = {"sound": OHAT, "choke": CHOKE_HAT}     # DRUM pad 4; choke: pads 2 and 4 in GROUP1
         for pi_, (p0, n) in enumerate(SEGS):
             in_seg = [h for h in hits if p0 <= h["pos"] < p0 + n or (p0 == 0 and h["pos"] < 0)]
             gs_ = sorted({h["g"] for h in in_seg})
@@ -673,9 +752,9 @@ def run(cfg, work: pathlib.Path, stock: pathlib.Path, only=None):
             for b in range(b0, b0 + nb):
                 for s in range(16):
                     tick = (b - b0) * 384 + s * 24
-                    for pad, voice in [(0, "kick"), (1, "hat"), (2, "clap")]:
+                    for pad, voice in [(0, "kick"), (1, "hat"), (2, "clap"), (3, "ohat")]:
                         if drum[voice][b, s]:
-                            t_ = min(max(0, tick + DELAY[voice] + gtick(voice, b, s)), nb * 384 - 1)
+                            t_ = min(max(0, tick + DELAY["hat" if voice == "ohat" else voice] + gtick(voice, b, s)), nb * 384 - 1)
                             dr.append([t_, pad, max(1, round(127 * drum[voice][b, s]))])
             for i, h in enumerate(hits):
                 if h in in_seg:
@@ -714,6 +793,10 @@ def run(cfg, work: pathlib.Path, stock: pathlib.Path, only=None):
         lines.append(f"groove: hat ticks per 16th in the beat, song {GROOVE['hat']}, by 4-bar section "
                      f"{ {sec * 4 + 1: v for sec, v in GROOVE_SEC.items()} } (24 ticks = a 16th); hat velocity from "
                      f"loudness; hat_vote {cfg['drums'].get('hat_vote', 0.5)}")
+    if OHAT:
+        lines.append(f"open hat: stock {OHAT} on DRUM pad 4{' (choked by the next hat: pads 2 and 4 in GROUP1)' if CHOKE_HAT else ''}; "
+                     f"{int((drum['ohat'] > 0).sum())} hats moved, from 4-bar sections:16ths "
+                     f"{ {f'{sec * 4 + 1}:{k + 1}': v for (sec, k), v in sorted(OPEN_SEC.items())} } (ms to -20 dB, averaged)")
     lines.append(f"one-shots: kick {KICK} (stock); hat the crispest of {len(_hh)} hat hits; clap from bar/step {clap_src}")
     lines += ["", "bar-by-bar (16 steps: K kick, C clap, H hat; BASS hits in the bar):"]
     for b in range(NBARS):
