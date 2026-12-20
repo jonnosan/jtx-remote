@@ -250,6 +250,53 @@ def factory_rom(d, dump_dir, go=False, log=print, was=()):
     return bad
 
 
+# ---- reading the factory sound ROM (the way back) ---------------------------------------------------------------
+NUM_BANKS, PIECE_READ = 32, 0x4000
+
+
+def dump_rom(d, out_dir, banks=range(32), compare=None, log=print):
+    """Copy the NOR, 1 MB a bank, into OUT_DIR/bank_NN.bin, read only (the bank latch is the one write). About 6 h
+    over DIN. Resumable: a whole bank file is skipped, a `.part` is carried on from its end. `compare`: a dump
+    already made; each 16 KB piece is checked against it as it arrives. When all 32 banks are there, writes
+    SHA256SUMS (what `install`, `factory-rom` and `build-recovery` check before they trust the dump)."""
+    import hashlib
+    out = pathlib.Path(out_dir)
+    out.mkdir(parents=True, exist_ok=True)
+    ref = pathlib.Path(compare) if compare else None
+    t0, got = time.monotonic(), 0
+    try:
+        for b in banks:
+            done = out / f"bank_{b:02d}.bin"
+            if done.exists() and done.stat().st_size == BANK:
+                continue
+            part = out / f"bank_{b:02d}.part"
+            have = part.stat().st_size if part.exists() else 0
+            with open(part, "ab") as fh:
+                for off in range(have, BANK, PIECE_READ):
+                    d.select_bank(b)
+                    data = d.peek(WINDOW + off, PIECE_READ)
+                    fh.write(data)
+                    fh.flush()
+                    got += len(data)
+                    same = ""
+                    if ref is not None and (ref / done.name).exists():
+                        with open(ref / done.name, "rb") as rf:
+                            rf.seek(off)
+                            same = ", same as the dump" if rf.read(PIECE_READ) == data else ", DIFFERS from the dump"
+                    rate = got / max(time.monotonic() - t0, 1e-6)
+                    log(f"  bank {b:02d}  {off + PIECE_READ:#08x} of {BANK:#08x}  ({rate / 1024:.1f} KB/s"
+                        f"{same})")
+            part.rename(done)
+            log(f"bank {b:02d} done")
+    finally:
+        d.select_bank(0)
+    files = sorted(out.glob("bank_*.bin"))
+    if len(files) == NUM_BANKS:
+        (out / "SHA256SUMS").write_text("".join(f"{hashlib.sha256(f.read_bytes()).hexdigest()}  {f.name}\n"
+                                                for f in files))
+        log(f"all {NUM_BANKS} banks copied; SHA256SUMS written")
+
+
 # ---- user data -------------------------------------------------------------------------------------------------
 SF_PAGE, PIECE, FILL = 256, 0x20000, 0x80000000
 FILESYS_PTR = 0x0042EBE0               # -> the filesystem; +4 its block count (64 B blocks)

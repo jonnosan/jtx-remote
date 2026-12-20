@@ -169,13 +169,16 @@ jtx-remote --port "MIDI" sr18 firmware-send v207.syx
 #    power-cycle; the monitor should answer:
 jtx-remote --port "MIDI" sr18 ping
 
-# 2. the samples and keymaps into the sound ROM (about 1-2 minutes a sector; sequencer stopped)
+# 2. copy the factory sound ROM first: it is the way back (read only; about 6 hours over DIN; resumable)
+jtx-remote --port "MIDI" sr18 dump-rom MY_SR18_DUMP/
+
+# 3. the samples and keymaps into the sound ROM (about 1-2 minutes a sector; sequencer stopped)
 jtx-remote --port "MIDI" sr18 install WORK/build_all_lines_22k --dump MY_SR18_DUMP/ --go
-# 3. the patterns, Drum Sets and song into the user memory (replaces every user pattern, song and Drum Set)
+# 4. the patterns, Drum Sets and song into the user memory (replaces every user pattern, song and Drum Set)
 jtx-remote --port "MIDI" sr18 restore WORK/build_all_lines_22k/restore.syx --go
 #    power-cycle, so the unit loads both
 
-# 4. play it
+# 5. play it
 jtx-remote --port "MIDI" sr18 play        # song mode, from the top, on the unit's tempo
 jtx-remote --port "MIDI" sr18 stop
 ```

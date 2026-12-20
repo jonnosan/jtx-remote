@@ -207,3 +207,24 @@ def test_factory_rom_uses_a_known_build_instead_of_reading_back(monkeypatch):
     u = Fake(live)
     W.factory_rom(u, "dump", go=True, log=lambda *_: None, was=[("up", "km")])
     assert bytes(u.nor) == dump
+
+
+def test_dump_rom_resumes_compares_and_writes_sums(tmp_path, monkeypatch):
+    monkeypatch.setattr(W, "BANK", 0x8000)
+    monkeypatch.setattr(W, "NUM_BANKS", 2)
+    nor = bytes((i * 7) & 0xFF for i in range(0x10000))
+    u = Fake(nor)
+    u.nor = bytearray(nor)
+    monkeypatch.setattr(u, "_mem", lambda addr, n: (u.nor, u.bank * 0x8000 + addr - W.WINDOW))
+    ref = tmp_path / "ref"
+    ref.mkdir()
+    (ref / "bank_00.bin").write_bytes(nor[:0x8000])
+    out = tmp_path / "dump"
+    out.mkdir()
+    (out / "bank_00.part").write_bytes(nor[:0x4000])         # a stopped run
+    said = []
+    W.dump_rom(u, out, range(2), compare=ref, log=said.append)
+    assert (out / "bank_00.bin").read_bytes() == nor[:0x8000]
+    assert (out / "bank_01.bin").read_bytes() == nor[0x8000:]
+    assert (out / "SHA256SUMS").exists()
+    assert any("same as the dump" in x for x in said) and not any("DIFFERS" in x for x in said)

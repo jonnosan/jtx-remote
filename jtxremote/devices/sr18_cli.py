@@ -278,6 +278,21 @@ def factory_rom(dev, rest, out):
     W.factory_rom(_unit(dev, out), vals["--dump"], go="--go" in flags, log=out, was=_was(rest))
 
 
+def dump_rom(dev, rest, out):
+    """Copy the whole factory sound ROM to DIR (resumable; about 6 h over DIN). Keep it: it is the way back."""
+    pos, _, vals = _parse(rest, valopts=("--compare", "--banks"))
+    if not pos:
+        raise SystemExit("usage: sr18 dump-rom DIR [--banks FIRST-LAST] [--compare EXISTING_DUMP]")
+    from . import sr18_writer as W
+    lo, _, hi = (vals.get("--banks") or "0-31").partition("-")
+    banks = range(int(lo), int(hi or lo) + 1)
+    out(f"copying banks {banks.start}-{banks.stop - 1} to {pos[0]}; Ctrl-C stops it, and running it again carries on")
+    try:
+        W.dump_rom(_unit(dev, out), pos[0], banks, compare=vals.get("--compare"), log=out)
+    except KeyboardInterrupt:
+        out("stopped; run the same command again to carry on")
+
+
 def restore(dev, rest, out):
     """Write a restore (`sr18song build`'s restore.syx) into the user memory, then power-cycle."""
     pos, flags, _ = _parse(rest, valopts=())
@@ -346,6 +361,7 @@ def verbs():
         "firmware-send": (True, firmware_send),
         "install": (None, install),
         "factory-rom": (True, factory_rom),
+        "dump-rom": (True, dump_rom),
         "restore": (None, restore),
         "screen": (True, screen),
         "press": (True, press),
