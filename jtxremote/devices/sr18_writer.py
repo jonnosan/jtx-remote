@@ -16,9 +16,13 @@ the firmware's own page writer, 7 read it, 8 call a firmware function with two a
   the app's key code, row*8 + column + 1); transport by direct call of the panel's own routines, so the song runs
   on the unit's tempo with no MIDI clock.
 
-Rules found on the unit (December 2026): stores to about 0x200210-0x20023F stop the monitor, so the RAM buffer is
-0x300000; never more than 6 pokes without a call between; keep the sequencer stopped and send no notes while the
-NOR is written (playing a sample re-latches the bank). Key code 9 (RECORD SETUP) has frozen the unit: refused.
+RAM: the SDRAM is 2 MB per 4 MB bank, and the upper half of each bank mirrors the lower (read from the code: the
+boot loader tests only the lower 2 MB of each, and every buffer and heap stops there; not yet seen on the unit).
+So 0x200000 is the app's own code (a store at 0x200210 overwrote a handler the main loop runs and stopped the
+monitor, as measured), and 0x300000 is the sequencer's event pool. The staging buffer is therefore the 48 KB gap
+between the end of the event pool (0x1F35B8) and 2 MB, which nothing in the firmware uses, and sectors are written
+32 KB at a time. Never more than 6 pokes without a call between; keep the sequencer stopped and send no notes while
+the NOR is written (playing a sample re-latches the bank). Key code 9 (RECORD SETUP) has frozen the unit: refused.
 Write-up: https://github.com/jonnosan/jtx-undocumented-midi-details/blob/main/sr18/
 """
 from __future__ import annotations
@@ -46,7 +50,9 @@ FLASHWRITE = bytes.fromhex(
     "1000189508e1140048e1c0ff03911a9523e1400018549a5410080518f967010c0218f02f10000000"
 )
 FW_CODE, FW_PARAMS = 0x00425D00, 0x00426000
-BUF = 0x00300000                       # 128 KB RAM image (not 0x200000: see above)
+BUF = 0x001F4000                       # 32 KB staging buffer in the free gap above the event pool (see above)
+STAGE = 0x8000                         # bytes staged at a time (a quarter of a sector)
+FF_PAGE_AT = 0x001FFF00                # a 256-byte page of 0xFF for filling the user memory; also in the gap
 BANK, WINDOW = 0x100000, 0x20000000
 OP_ERASE, OP_PROGRAM_BUF, OP_COPY, OP_HASH, OP_SF_WRITE, OP_SF_READ, OP_CALL, OP_NOP = 0, 3, 4, 5, 6, 7, 8, 0x7F
 RUN = 6                                # pokes between calls, at most
@@ -93,6 +99,8 @@ def ram_hash(d, addr, length):
 
 def poke_image(d, addr, data, base=None):
     """Poke `data` at `addr` (only the chunks that differ from `base`, if given), a bare call every RUN pokes."""
+    if not (BUF <= addr and addr + len(data) <= 0x200000) and addr != FW_CODE:
+        raise WriteError(f"{addr:#x}+{len(data)}: outside the staging gap; refused")
     op(d, OP_NOP)
     n = 0
     for i in range(0, len(data), MON_MAX_POKE):
@@ -114,23 +122,39 @@ def peek_sector(d, sabs, length=SECTOR):
 
 
 def rmw_sector(d, sabs, sect, base, log=print):
-    """Rewrite the 128 KB NOR sector at `sabs` from `base` (what is there now) to `sect`, on the unit."""
+    """Rewrite the 128 KB NOR sector at `sabs` from `base` (what is there now) to `sect`, on the unit: check the
+    sector hashes as `base` (else nothing is erased), erase it, then 32 KB at a time stage the new bytes in RAM
+    (poking only the chunks that differ from what the buffer already holds), check the RAM hash, program, check the
+    flash hash; finally check the whole sector. A stop after the erase leaves the sector part-written: run it again
+    (the caller then reads back what is there as the new base) or rebuild it from the dump."""
     if sabs < SOUNDROM_LO or sabs % SECTOR:
         raise WriteError(f"{sabs:#x}: not a sound-ROM sector; refused")
     t0 = time.monotonic()
+    within = sabs % BANK
+    if nor_hash(d, sabs) != hash16(base):
+        raise WriteError(f"{sabs:#x}: the sector is not what was expected there. Nothing erased.")
     d.select_bank(sabs // BANK)
-    op(d, OP_COPY, sabs % BANK, src=BUF, n=SECTOR)
-    if ram_hash(d, BUF, SECTOR) != hash16(base):
-        raise WriteError(f"{sabs:#x}: the unit's copy is not what was expected there. Nothing erased.")
-    n = poke_image(d, BUF, sect, base)
-    if ram_hash(d, BUF, SECTOR) != hash16(sect):
-        raise WriteError(f"{sabs:#x}: the RAM image did not land. Nothing erased.")
+    op(d, OP_COPY, within, src=BUF, n=STAGE)              # the buffer starts as the sector's first piece
+    held, n = base[:STAGE], 0
     d.select_bank(sabs // BANK)
-    op(d, OP_ERASE, sabs % BANK, timeout=10.0)
-    op(d, OP_PROGRAM_BUF, sabs % BANK, src=BUF, n=SECTOR, timeout=30.0)
+    op(d, OP_ERASE, within, timeout=10.0)
+    for o in range(0, SECTOR, STAGE):
+        piece = sect[o:o + STAGE]
+        if piece == b"\xff" * STAGE:                       # an erased piece already reads 0xFF
+            continue
+        n += poke_image(d, BUF, piece, held)
+        held = piece
+        if ram_hash(d, BUF, STAGE) != hash16(piece):
+            raise WriteError(f"{sabs + o:#x}: the staged piece did not land; the sector is part-written. Run it "
+                             f"again.")
+        d.select_bank(sabs // BANK)
+        op(d, OP_PROGRAM_BUF, within + o, src=BUF, n=STAGE, timeout=15.0)
+        if nor_hash(d, sabs + o, STAGE) != hash16(piece):
+            raise WriteError(f"{sabs + o:#x}: VERIFY FAILED after programming; the sector is part-written. Run it "
+                             f"again, or rebuild it from the dump (build-recovery / send-recovery).")
     if nor_hash(d, sabs) != hash16(sect):
-        raise WriteError(f"{sabs:#x}: VERIFY FAILED after programming. Re-run: the sector is rewritten from the "
-                         f"dump's image (or use build-recovery / send-recovery).")
+        raise WriteError(f"{sabs:#x}: VERIFY FAILED for the whole sector. Run it again, or rebuild it from the dump "
+                         f"(build-recovery / send-recovery).")
     log(f"  {sabs:#09x}: {n} chunk(s) poked, programmed, verified ({time.monotonic() - t0:.0f} s)")
 
 
@@ -298,7 +322,7 @@ def dump_rom(d, out_dir, banks=range(32), compare=None, log=print):
 
 
 # ---- user data -------------------------------------------------------------------------------------------------
-SF_PAGE, PIECE, FILL = 256, 0x20000, 0x80000000
+SF_PAGE, FILL = 256, 0x80000000
 FILESYS_PTR = 0x0042EBE0               # -> the filesystem; +4 its block count (64 B blocks)
 
 
@@ -332,21 +356,25 @@ def restore(d, syx: bytes, log=print):
         raise WriteError(f"unexpected user memory size {total:#x}, or the image is too big")
     load_writer(d)
     t0 = time.monotonic()
-    poke_image(d, BUF, img)
-    if ram_hash(d, BUF, len(img)) != hash16(img):
-        raise WriteError("the image did not land in RAM. Nothing written.")
-    ff = BUF + 0x40000
+    ff = FF_PAGE_AT
     poke_image(d, ff, b"\xff" * SF_PAGE)
     if ram_hash(d, ff, SF_PAGE) != hash16(b"\xff" * SF_PAGE):
         raise WriteError("the 0xFF page did not land. Nothing written.")
-    log(f"{nblocks} blocks in RAM ({time.monotonic() - t0:.0f} s); writing the user memory ...")
-    for o in range(0, len(img), 16 * SF_PAGE):
-        op(d, OP_SF_WRITE, o, src=BUF + o, n=min(16 * SF_PAGE, len(img) - o), timeout=60.0)
+    log(f"{nblocks} blocks; writing the user memory {STAGE // 1024} KB at a time ...")
+    held = None
+    for o in range(0, len(img), STAGE):                    # stage, check, write: STAGE is a whole number of pages
+        piece = img[o:o + STAGE]
+        poke_image(d, BUF, piece, held)
+        held = piece
+        if ram_hash(d, BUF, len(piece)) != hash16(piece):
+            raise WriteError(f"the piece at {o:#x} did not land in RAM. Run it again.")
+        for p in range(0, len(piece), 16 * SF_PAGE):
+            op(d, OP_SF_WRITE, o + p, src=BUF + p, n=min(16 * SF_PAGE, len(piece) - p), timeout=60.0)
     for o in range(len(img), total, 256 * SF_PAGE):
         op(d, OP_SF_WRITE, o, src=ff, n=FILL | min(256 * SF_PAGE, total - o), timeout=120.0)
     want = img + b"\xff" * (total - len(img))
-    for o in range(0, total, PIECE):
-        n = min(PIECE, total - o)
+    for o in range(0, total, STAGE):
+        n = min(STAGE, total - o)
         op(d, OP_SF_READ, o, src=BUF, n=n, timeout=30.0)
         if ram_hash(d, BUF, n) != hash16(want[o:o + n]):
             raise WriteError(f"read-back differs at {o:#x}. Run it again.")

@@ -21,6 +21,7 @@ class Fake:
         self.bank = 0
         self.run = 0
         self.fn_calls = []
+        self.poked = []
         self.ram[W.FILESYS_PTR:W.FILESYS_PTR + 4] = struct.pack("<I", 0x430000)
         self.ram[0x430004:0x430008] = struct.pack("<I", 0x100000 // 64)
         self.ram[W.CUR_PLAYER:W.CUR_PLAYER + 4] = struct.pack("<I", 1)
@@ -45,6 +46,8 @@ class Fake:
         return bytes(m[o:o + n])
 
     def poke(self, addr, data):
+        if data:
+            self.poked.append((addr, len(data)))
         self.run += 1
         assert self.run <= W.RUN, "more than RUN pokes without a call"
         if data:
@@ -228,3 +231,20 @@ def test_dump_rom_resumes_compares_and_writes_sums(tmp_path, monkeypatch):
     assert (out / "bank_01.bin").read_bytes() == nor[0x8000:]
     assert (out / "SHA256SUMS").exists()
     assert any("same as the dump" in x for x in said) and not any("DIFFERS" in x for x in said)
+
+
+def test_writes_stage_only_in_the_free_gap(monkeypatch):
+    """The SDRAM above 2 MB mirrors the app (0x200000 = its code, 0x300000 = the event pool): every data poke must
+    land in the gap between the event pool's end (0x1F35B8) and 2 MB, or be the stub, its params or the bank latch."""
+    dump = _dump()
+    u = Fake(dump)
+    W.load_writer(u)
+    s = W.SOUNDROM_LO + SECTOR
+    sect = bytes(b ^ 0x5A for b in dump[s:s + SECTOR])          # every byte changes
+    W.rmw_sector(u, s, sect, dump[s:s + SECTOR], log=lambda *_: None)
+    assert bytes(u.nor[s:s + SECTOR]) == sect
+    syx, _ = _restore_syx()
+    W.restore(u, syx, log=lambda *_: None)
+    allowed = [(0x1F35B8, 0x200000), (W.FW_CODE, W.FW_CODE + len(W.FLASHWRITE)), (W.FW_PARAMS, W.FW_PARAMS + 16)]
+    for a, n in u.poked:
+        assert any(lo <= a and a + n <= hi for lo, hi in allowed), hex(a)
