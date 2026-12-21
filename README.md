@@ -186,6 +186,8 @@ jtx-remote --port "MIDI" sr18 stop
 `demo_kit = true` under `[play]` in the song file adds user pattern 99, an empty bar whose Drum Set has the 12
 most-played vocals on its PERC pads and the 12 most-played other hits on its DRUM pads, to play by hand.
 
+`install` and `factory-rom` refuse to run without a sound-ROM dump of all 32 banks that passes its `SHA256SUMS`.
+
 Without `--go`, `install` and `restore` only check their files and print the plan. `install` puts back to the dump
 any sector an earlier song left (`--was` that song's build folder spares reading those back first), and
 `sr18 factory-rom --dump MY_SR18_DUMP/ --go` puts the whole sound ROM back. Each sector is checked on the unit by

@@ -414,3 +414,31 @@ def test_cli_build_recovery_refuses_a_corrupt_dump(tmp_path):
     (tmp_path / "SHA256SUMS").write_text("deadbeef" * 8 + "  bank_04.bin\n")
     with pytest.raises(SystemExit):
         cli.main(["sr18", "build-recovery", str(tmp_path), "0x480000", str(tmp_path / "x.syx")], out=lambda *_: None)
+
+
+def test_writes_refuse_without_a_checked_safety_copy(tmp_path):
+    """install and factory-rom stop unless the dump is complete and passes SHA256SUMS."""
+    import hashlib
+
+    from jtxremote.devices import sr18_cli as C
+
+    def refused(dump_dir):
+        with pytest.raises(SystemExit) as e:
+            C._safety_copy(dump_dir, "install", lambda *_: None)
+        return str(e.value)
+
+    assert "needs a safety copy" in refused(None)
+    assert "no SHA256SUMS" in refused(tmp_path)
+    lines = []
+    for b in range(32):
+        f = tmp_path / f"bank_{b:02d}.bin"
+        f.write_bytes(bytes([b]))
+        lines.append(f"{hashlib.sha256(f.read_bytes()).hexdigest()}  {f.name}\n")
+    sums = tmp_path / "SHA256SUMS"
+    sums.write_text("".join(lines[:31]))
+    assert "does not cover 1 of the 32 banks" in refused(tmp_path)
+    sums.write_text("".join(lines))
+    C._safety_copy(tmp_path, "install", lambda *_: None)
+    (tmp_path / "bank_03.bin").write_bytes(b"x")
+    assert "fails its checksums" in refused(tmp_path)
+

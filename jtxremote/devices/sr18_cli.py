@@ -141,6 +141,27 @@ def _save_wav(path, s, pcm):
     pathlib.Path(path).write_bytes(wav_bytes(pcm, s.rate, s.channels, 16, smpl=smpl))
 
 
+def _safety_copy(dump_dir, verb, out):
+    """Refuse `verb` unless `dump_dir` is a complete copy of the factory sound ROM that passes its SHA256SUMS:
+    that copy is the only way back."""
+    need = (f"refusing: {verb} needs a safety copy of the factory sound ROM first. It is the only way back.\n"
+            f"Make one with:  jtx-remote --port NAME sr18 dump-rom DIR   (about 6 hours), then pass --dump DIR.")
+    if not dump_dir:
+        raise SystemExit(need)
+    from . import sr18_download as D
+    sums = pathlib.Path(dump_dir) / "SHA256SUMS"
+    if not sums.is_file():
+        raise SystemExit(f"{need}\n{dump_dir} has no SHA256SUMS, so it can't be checked (a finished dump-rom writes one).")
+    ok, note = D.verify_sha256sums(dump_dir)
+    if not ok:
+        raise SystemExit(f"refusing: the safety copy fails its checksums, so it is not a way back.\n{note}")
+    listed = {line.split()[-1].lstrip("*") for line in sums.read_text().splitlines() if line.strip()}
+    missing = [n for n in (f"bank_{b:02d}.bin" for b in range(32)) if n not in listed]
+    if missing:
+        raise SystemExit(f"{need}\n{dump_dir}/SHA256SUMS does not cover {len(missing)} of the 32 banks ({missing[0]} ...).")
+    out(note)
+
+
 def build_recovery(dev, rest, out):
     """Offline: build a boot-loader download `.syx` that rewrites the 128 KB sector containing FLASH_ADDR from a
     dump. Refuses if the dump fails its SHA256SUMS. Touches no device (dev is unused)."""
@@ -244,17 +265,13 @@ def _upload_of(build):
 def install(dev, rest, out):
     """Write a song's samples and keymaps into the sound ROM (`sr18song build` made BUILD_DIR)."""
     pos, flags, vals = _parse(rest, valopts=("--dump", "--upload", "--was"))
-    if not pos or not vals.get("--dump"):
+    if not pos:
         raise SystemExit("usage: sr18 install BUILD_DIR --dump SOUND_ROM_DUMP [--upload UPLOAD_DIR] "
                          "[--was EARLIER_BUILD_DIR ...] [--go]")
-    from . import sr18_download as D
+    _safety_copy(vals.get("--dump"), "install", out)
     from . import sr18_writer as W
     build = pathlib.Path(pos[0])
     upload = pathlib.Path(vals["--upload"]) if vals.get("--upload") else _upload_of(build)
-    ok, note = D.verify_sha256sums(vals["--dump"])
-    out(note)
-    if not ok:
-        raise SystemExit("refusing: the dump is the way back, and it fails its checksums")
     _, plan, edits = W.plan_install(vals["--dump"], upload, build / "keymaps_nor.tsv")
     out(f"{upload.name}: {sum(e[2].startswith('sample') for e in edits)} samples, "
         f"{sum(e[2].startswith('keymap') for e in edits)} keymaps -> {len(plan)} sound-ROM sectors")
@@ -267,14 +284,8 @@ def install(dev, rest, out):
 def factory_rom(dev, rest, out):
     """Compare the whole sound ROM with the dump; with --go put every sector that differs back."""
     _, flags, vals = _parse(rest, valopts=("--dump", "--was"))
-    if not vals.get("--dump"):
-        raise SystemExit("usage: sr18 factory-rom --dump SOUND_ROM_DUMP [--was BUILD_DIR ...] [--go]")
-    from . import sr18_download as D
+    _safety_copy(vals.get("--dump"), "factory-rom", out)
     from . import sr18_writer as W
-    ok, note = D.verify_sha256sums(vals["--dump"])
-    out(note)
-    if not ok:
-        raise SystemExit("refusing: the dump fails its checksums")
     W.factory_rom(_unit(dev, out), vals["--dump"], go="--go" in flags, log=out, was=_was(rest))
 
 
