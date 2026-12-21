@@ -29,7 +29,7 @@ A plugin per device declares which of three capabilities the unit exposes:
 | `orbit9090` | ✓ | | | E-mu Orbit 9090 (V2), its **stock** front panel (6 switches + a 2×16 character screen with a cursor and LEDs). No `map` (it has no screen-event tee); the data wheel is the `down`/`up` keys |
 | `e6400` | ✓ | ✓ | ✓ | E-mu E6400 and its Classic E4 siblings. Panel (press keys, read the 240×64 screen, `draw` to it, `map` the unit's own key presses) on **stock EOS 4.62** — E-mu's [PEPtalk](https://github.com/jonnosan/jtx-undocumented-midi-details/tree/main/e6400) protocol, prior art credited there; the monitor on **EOS 4.63** (`flash` builds that image from your stock 4.62 floppy). No `chord` (the panel has no key-combination surface) |
 | `dsp1000p` | | ✓ | ✓ | Behringer DSP1000P (Virtualizer Pro), via our **firmware 2.0** (an EPROM swap: `flash` builds the image to burn from *your own* REV 1.0a read, D3/D4-exchanged for the board, `--27c512` for a doubled 64 KB image). Monitor over IRAM, code, the EEPROM and the DSP's coefficients (flat addresses `space << 16 \| addr`); `status` (version, tempo, sync page, effect), `meters` (the 2.0 meter stream). 2.0 itself adds tempo sync, synced LFOs, freeze, tap tempo: see the write-up |
-| `sr18` | | ✓ | | Alesis SR-18 (and the shared-board Akai XR20), via the **1.02-M1** monitor patch (ping/peek/poke/call). Adds a remote per-layer MIDI-channel set the stock unit has no path to (`channel`/`set_channel`, `--persist`/`save_setup` writing the serial-flash setup), and **reads the factory sound ROM** — `read_bank`/`read_flash` plus `catalogue`/`get-sample`/`get-sound`, which decode the 32 MB banked NOR into samples, sounds and kits and export a sample as WAV. Built from the firmware image and our own RE. Builds the V2.07 firmware from your stock update and sends it (`firmware-build`/`firmware-send`), writes a song's samples into the sound ROM and its patterns into the user memory (`install`/`restore`), and runs the panel remotely (`screen`, `press`, `play`, `stop`): see "Songs for the SR-18" |
+| `sr18` | | ✓ | | Alesis SR-18 (and the shared-board Akai XR20), via the **V2.07** monitor firmware (ping/peek/poke/call; built from your own stock update with `sr18 firmware-build`). Adds a remote per-layer MIDI-channel set the stock unit has no path to (`channel`/`set_channel`, `--persist`/`save_setup` writing the serial-flash setup), and **reads the factory sound ROM** — `read_bank`/`read_flash` plus `catalogue`/`get-sample`/`get-sound`, which decode the 32 MB banked NOR into samples, sounds and kits and export a sample as WAV. Built from the firmware image and our own RE. Builds the V2.07 firmware from your stock update and sends it (`firmware-build`/`firmware-send`), writes a song's samples into the sound ROM and its patterns into the user memory (`install`/`restore`), and runs the panel remotely (`screen`, `press`, `play`, `stop`): see "Songs for the SR-18" |
 
 More to come. (The E6400 was previously the standalone
 [e6400-remote](https://github.com/jonnosan/e6400-remote), now folded in here; that project is frozen.)
@@ -37,9 +37,10 @@ More to come. (The E6400 was previously the standalone
 ## Install
 
 ```
-pip install jtx-remote            # the CLI and the device plugins (zero runtime dependencies)
-pip install jtx-remote[rtmidi]    # add a batteries-included MIDI backend (python-rtmidi)
-pip install jtx-remote[samples]   # add numpy, needed only to read/write E4B sample PCM (see the formats library)
+pip install "jtx-remote @ git+https://github.com/jonnosan/jtx-remote"           # the CLI and the device plugins (no runtime dependencies)
+pip install "jtx-remote[rtmidi] @ git+https://github.com/jonnosan/jtx-remote"   # plus a MIDI backend (python-rtmidi)
+pip install "jtx-remote[samples] @ git+https://github.com/jonnosan/jtx-remote"  # plus numpy, to read/write E4B sample PCM
+pip install "jtx-remote[songkit] @ git+https://github.com/jonnosan/jtx-remote"  # plus the SR-18 song tools (demucs, librosa)
 ```
 
 Without the `rtmidi` extra, bring your own port: any object with `send(bytes)` and `recv(timeout) -> bytes | None`
@@ -131,6 +132,8 @@ dependencies**.
 
 ## Songs for the SR-18 (`sr18song`)
 
+**Step by step, from a stock unit to your own song playing: [docs/sr18-your-own-song.md](docs/sr18-your-own-song.md).**
+
 `jtxremote.songkit` turns an MP3 into a song for an Alesis SR-18: patterns and a song arranged from what the record
 plays, plus a set of new samples to upload with the custom firmware. Each part goes on its own SR-18 line, so
 MUTE plus an instrument mutes it live:
@@ -142,7 +145,7 @@ MUTE plus an instrument mutes it live:
 | PERC | the vocal phrases, one pad each |
 
 ```sh
-pip install "jtx-remote[songkit]"
+pip install "jtx-remote[rtmidi,songkit] @ git+https://github.com/jonnosan/jtx-remote"
 sr18song all songs/deck-the-halls.toml --dump MY_SR18_DUMP/     # fetch, grid, stock, render, qa, slots, build
 ```
 
