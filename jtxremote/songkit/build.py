@@ -159,8 +159,15 @@ def summary(build: Build, w: Written) -> list[str]:
     return lines
 
 
-def build(upload: pathlib.Path, dump, out: pathlib.Path, song_name: str = "", id0: int = 0) -> list[str]:
-    """Write restore.syx, keymaps_nor.tsv, layout.tsv and build.txt into `out`; return build.txt's lines."""
+DEMO_ID = 99                   # the demo Drum Set and the empty pattern that selects it
+
+
+def build(upload: pathlib.Path, dump, out: pathlib.Path, song_name: str = "", id0: int = 0,
+          demo: bool = False) -> list[str]:
+    """Write restore.syx, keymaps_nor.tsv, layout.tsv and build.txt into `out`; return build.txt's lines.
+    `demo`: also a Drum Set to play by hand, user pattern / Drum Set 99 (an empty bar that selects it): PERC pads
+    1-12 the 12 most-played vocals, DRUM pads 1-12 the 12 most-played BASS hits (each on a fixed-pitch drum host,
+    one full-range zone, so it plays at its own pitch), both in the order the song first plays them."""
     upload, out = pathlib.Path(upload), pathlib.Path(out)
     plan = json.loads((upload / "plan.json").read_text())
     fixes = normalise(plan)
@@ -206,6 +213,28 @@ def build(upload: pathlib.Path, dump, out: pathlib.Path, song_name: str = "", id
     for w, host_ in vhost.items():
         nor.append((host_, recs[host_], descriptor([zone(slot[w])], reader.read(recs[host_], DESC))))
 
+    demo_vox, demo_hits, hhost = [], [], {}
+    if demo:
+        first, uses = {}, {}
+        for i, p in enumerate(pats):
+            for ev in p.get("perc_events", []):
+                first.setdefault(ev[1], (i, int(ev[0])))
+                uses[ev[1]] = uses.get(ev[1], 0) + 1
+            km = {int(r["key"]): r["sample"] for r in keymaps.get(i + 1, [])}
+            for ev in p.get("bass_events", []):
+                w = km.get(int(ev[1]))
+                if w:
+                    first.setdefault(w, (i, int(ev[0])))
+                    uses[w] = uses.get(w, 0) + 1
+        def top(names):
+            return sorted(sorted(names, key=lambda w: -uses[w])[:12], key=lambda w: first[w])
+        demo_vox = top([w for w in uses if w in vhost])
+        demo_hits = top([w for w in uses if w not in vhost])
+        spare = [s_ for s_ in fixed if s_ not in vhost.values()]
+        hhost = dict(zip(demo_hits, spare))
+        for w, host_ in hhost.items():
+            nor.append((host_, recs[host_], descriptor([zone(slot[w])], reader.read(recs[host_], DESC))))
+
     b = Build()
     hosts = iter(bass_sounds)
     layout = ["pattern\tdrum_set\tfirst_bar\tbars\tbass_host\tzones"]
@@ -248,6 +277,18 @@ def build(upload: pathlib.Path, dump, out: pathlib.Path, song_name: str = "", id
         layout.append(f"{n}\t{n}\t{p['first_bar']}\t{bars}\t{host if km else '-'}\t{len(km)}")
         assert pt.ticks == bars * 4 * tpq
     b.songs[0] = f.Song((song_name or "SONG")[:8], int(plan["bpm"]), [f.Step(id0 + i) for i in range(len(pats))])
+    if demo:
+        if DEMO_ID in b.patterns:
+            raise ValueError(f"the song already uses pattern {DEMO_ID}")
+        name = f"{(song_name or 'SONG')[:4]}DEMO"
+        hits = [pad(hhost[w]) for w in demo_hits] + [pad(kick)] * (12 - len(demo_hits))
+        vox = [pad(vhost[w]) for w in demo_vox] + [pad(kick)] * (12 - len(demo_vox))
+        b.kits[DEMO_ID] = f.Program(name, hits + vox)
+        b.basses[DEMO_ID] = b.basses[id0]
+        b.patterns[DEMO_ID] = f.Pattern(name, bars=1, tempo=int(plan["bpm"]), kit=DEMO_ID, bass=DEMO_ID)
+        layout.append(f"{DEMO_ID}\t{DEMO_ID}\t-\t1\t-\t0")
+        layout.append("# demo Drum Set 99, DRUM pads: " + " ".join(demo_hits))
+        layout.append("# demo Drum Set 99, PERC pads: " + " ".join(demo_vox))
 
     setup, said = factory_setup({"kit.set_mode": 1, "tempo.mode": 0})
     out.mkdir(parents=True, exist_ok=True)
@@ -289,5 +330,6 @@ def run(cfg, work, dump_dir, variant=None):
         up = pathlib.Path(work) / "render" / f"upload_{v}"
         if not (up / "slots.tsv").exists():
             raise SystemExit(f"{up}: no slots.tsv: run the slots step first")
-        lines = build(up, dump_dir, pathlib.Path(work) / f"build_{v}", song_name=name)
+        lines = build(up, dump_dir, pathlib.Path(work) / f"build_{v}", song_name=name,
+                      demo=bool(cfg.get("play", {}).get("demo_kit")))
         print("\n".join(lines))

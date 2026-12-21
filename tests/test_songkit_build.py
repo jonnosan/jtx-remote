@@ -25,3 +25,7 @@ def test_normalise_moves_late_vocals_and_clamps_bass():
     assert plan["patterns"][0]["bass_events"][0][0] == 767
     assert plan["patterns"][1]["perc_events"] == [[32, "v.wav"]] and plan["patterns"][1]["perc_pads"] == ["v.wav"]
     assert plan["patterns"][0]["perc_pads"] == [] and len(said) == 2
+
+
+def test_demo_kit_id_is_free_of_the_song_range():
+    assert B.DEMO_ID == 99
