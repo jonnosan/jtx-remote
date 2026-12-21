@@ -184,5 +184,6 @@ For factory user data as well, switch on holding **SAVE/COPY + ERASE** (the SR-1
 | W1 | `firmware-send` stops, or the unit shows `download csum!` | `Download Ready` again (hold REC at power-on) and resend. The boot loader is never written, so this always works |
 | W2 | `ping` says "no answer" | check both MIDI cables and the port name; the unit must be on V2.07 (SYSTEM SETUP version page) |
 | W3 | `install` stops part-way | run it again; it carries on |
+| W3b | `install` says the safety copy isn't finished | `dump-rom` was stopped before all 32 banks were in: run the same `dump-rom` command again and it carries on; `install` accepts the folder once it has written `SHA256SUMS` |
 | W4 | the unit shows an error and stops at power-on after a sound-ROM write | `install` prints each sector's address as it writes it: `jtx-remote sr18 build-recovery my-sr18-dump/ ADDRESS recover.syx` rebuilds the 128 KB sector at that address from your dump; send it in `Download Ready` with `jtx-remote --port "MIDI" sr18 send-recovery recover.syx` |
 | W5 | the unit freezes (buttons dead) | switch it off and on |

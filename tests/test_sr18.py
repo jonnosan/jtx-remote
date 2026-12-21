@@ -428,7 +428,11 @@ def test_writes_refuse_without_a_checked_safety_copy(tmp_path):
         return str(e.value)
 
     assert "needs a safety copy" in refused(None)
-    assert "no SHA256SUMS" in refused(tmp_path)
+    assert "doesn't exist" in refused(tmp_path / "nope")
+    assert "is empty" in refused(tmp_path)
+    (tmp_path / "bank_00.part").write_bytes(b"x")                 # a dump-rom stopped with Ctrl-C
+    assert "isn't finished (0 of 32 banks)" in refused(tmp_path) and "carry on" in refused(tmp_path)
+    (tmp_path / "bank_00.part").unlink()
     lines = []
     for b in range(32):
         f = tmp_path / f"bank_{b:02d}.bin"

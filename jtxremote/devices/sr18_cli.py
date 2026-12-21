@@ -149,9 +149,17 @@ def _safety_copy(dump_dir, verb, out):
     if not dump_dir:
         raise SystemExit(need)
     from . import sr18_download as D
-    sums = pathlib.Path(dump_dir) / "SHA256SUMS"
+    d = pathlib.Path(dump_dir)
+    sums = d / "SHA256SUMS"
     if not sums.is_file():
-        raise SystemExit(f"{need}\n{dump_dir} has no SHA256SUMS, so it can't be checked (a finished dump-rom writes one).")
+        done = len(list(d.glob("bank_*.bin"))) if d.is_dir() else 0
+        started = d.is_dir() and (done or any(d.glob("bank_*.part")))
+        if started:
+            raise SystemExit(f"refusing: the safety copy in {dump_dir} isn't finished ({done} of 32 banks), so it "
+                             f"can't be the way back yet.\nRun the same command again to carry on where it stopped:\n"
+                             f"  jtx-remote --port NAME sr18 dump-rom {dump_dir}\n"
+                             f"When all 32 banks are in, it writes {dump_dir}/SHA256SUMS and {verb} will accept it.")
+        raise SystemExit(f"{need}\n{dump_dir} " + ("is empty." if d.is_dir() else "doesn't exist."))
     ok, note = D.verify_sha256sums(dump_dir)
     if not ok:
         raise SystemExit(f"refusing: the safety copy fails its checksums, so it is not a way back.\n{note}")
