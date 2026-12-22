@@ -631,3 +631,75 @@ def test_dump_reader_reads_partial_banks_by_either_name(tmp_path):
     assert r.read(3 * SR.BANK_BYTES, 4) == b"\x33" * 4
     with pytest.raises(EOFError):
         r.read(SR.BANK_BYTES + 0x4000, 1)                                          # past the end of the .part
+
+
+# ---- which product: the app's product byte (0x42EBE4) and the reply header ---------------------------------------
+def test_product_of_the_byte():
+    assert S.product_of(0) == ("sr18", "Alesis SR-18")
+    assert S.product_of(1) == ("xr20", "Akai XR20")
+    assert S.product_of(7) == (None, "unknown (byte 7)")
+
+
+def test_frame_xr20_header_and_header_of():
+    m = S.frame(S.PING | S.REPLY, [1, 0x4D], product="xr20")
+    assert m == [0xF0, 0x47, 0x6E, 0x08, 0x40, 0x01, 0x4D, 0xF7]
+    assert S.parse(m) == (0x40, [0x01, 0x4D])
+    assert S.header_of(m) == "xr20"
+    assert S.header_of(S.frame(S.PING)) == "sr18"
+    assert S.header_of([0xF0, 0x7E, 0x00, 0xF7]) is None
+
+
+def test_identify_sr18_and_xr20_on_the_fake():
+    d, _ = dev()
+    assert d.identify() == {"byte": 0, "key": "sr18", "product": "Alesis SR-18", "header": "sr18", "warning": None}
+    d, _ = dev(product="xr20")
+    assert d.identify() == {"byte": 1, "key": "xr20", "product": "Akai XR20", "header": "xr20", "warning": None}
+    with pytest.raises(ValueError):
+        dev(product="xr21")
+
+
+def test_identify_peeks_one_byte_and_never_pokes():
+    d, sim = dev()
+    sent = []
+    real = sim.send
+    sim.send = lambda m: (sent.append(bytes(m)), real(m))
+    d.identify()
+    assert len(sent) == 1 and S.parse(sent[0]) == (S.PEEK, [*S.v7(S.PRODUCT_BYTE, 5), *S.v7(1, 2)])
+
+
+def test_identify_flags_a_header_disagreement_but_does_not_refuse():
+    d, sim = dev(product="xr20")
+    sim.product = "sr18"                    # byte says XR20, replies carry the SR-18 header (V2.07 as built)
+    r = d.identify()
+    assert r["key"] == "xr20" and r["header"] == "sr18"
+    assert "SR-18 header" in r["warning"] and "expected" in r["warning"]
+    d, sim = dev()
+    sim.product = "xr20"                    # byte says SR-18, replies carry the XR20 header
+    r = d.identify()
+    assert r["key"] == "sr18" and r["header"] == "xr20" and "XR20 header" in r["warning"]
+    assert "expected" not in r["warning"]
+
+
+def test_identify_unknown_byte():
+    d, sim = dev()
+    sim.mem[S.PRODUCT_BYTE] = 0x42
+    r = d.identify()
+    assert r["key"] is None and r["product"] == "unknown (byte 66)" and r["warning"] is None
+
+
+def test_identify_no_answer_raises():
+    d, _ = dev(os="1.02")
+    with pytest.raises(S.SR18Error):
+        d.identify()
+
+
+def test_cli_identify(monkeypatch):
+    from jtxremote.devices import sr18_writer as W
+    monkeypatch.setattr(W, "MONITOR_WARMUP", 0.0)
+    for product, want in (("sr18", "Alesis SR-18"), ("xr20", "Akai XR20")):
+        d, _ = dev(product=product)
+        lines, out = collect()
+        assert cli.main(["sr18", "identify"], device=d, out=out) == 0
+        text = "\n".join(lines)
+        assert text.startswith(want) and "warning" not in text
+        assert ("untested on a unit" in text) == (product == "xr20")

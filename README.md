@@ -171,6 +171,7 @@ jtx-remote sr18 firmware-build ld32-app-1.02.syx v207.syx
 jtx-remote --port "MIDI" sr18 firmware-send v207.syx
 #    power-cycle; the monitor should answer:
 jtx-remote --port "MIDI" sr18 ping
+jtx-remote --port "MIDI" sr18 identify     # Alesis SR-18 or Akai XR20 (the app's product byte), read only
 
 # 2. copy the factory sound ROM first: it is the way back (read only; about 6 hours over DIN; resumable;
 #    each 128 KB sector checked against the unit's own hash of it, and read again if they differ)
@@ -237,6 +238,15 @@ units. If most sectors differ, it reports an unknown sound ROM rather than edits
 the revert. `firmware-send` sends stock 1.02 only after the check passes (it also takes `--dump`), and refuses a unit
 that doesn't answer as V2.07; `--rom-not-factory-ok` sends it anyway and prints what stays in the sound ROM. The
 table is made by `python -m jtxremote.devices.sr18_factory DUMP_DIR` from a complete dump.
+
+**XR20: detected; writes allowed, untested.** The Akai XR20 is the same LD32 board, and very likely runs the same
+app (not confirmed: Akai's update file has not been compared with Alesis' 1.02). At start-up the app stores one byte
+at `0x42EBE4` (0 on an SR-18, 1 on an XR20; read from the firmware, not yet seen on a unit), and `sr18 identify` peeks
+it and names the product, with the header the reply carried; a byte and a header that disagree give a warning, not a
+refusal (V2.07 as built replies with the SR-18 header on both). Every verb works on an XR20, untested. Its factory
+sounds differ, so `check-factory`'s built-in table (an SR-18's SOUNDROM V1.06d) won't match: give it the unit's own
+dump (`--dump`). `firmware-build` still needs Alesis' 1.02 by SHA-256; whether the XR20's own update file is the same
+is unconfirmed.
 
 Everything song-specific is in the song file (`songs/*.toml`): the source, its licence and credit, and any
 measured value you want to pin. The files under `songs/` are free to share. "Deck the Halls B" is Kevin MacLeod's

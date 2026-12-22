@@ -17,7 +17,7 @@ how it works is in
 
 | ID | Item |
 |---|---|
-| N1 | An SR-18 (or an Akai XR20: same board, not tried) |
+| N1 | An SR-18 (or an Akai XR20: same board; detected by `sr18 identify`, writes allowed, untested) |
 | N2 | A MIDI interface, connected both ways: its OUT to the SR-18's MIDI IN and the SR-18's MIDI OUT to its IN |
 | N3 | Alesis' firmware update file `ld32-app-1.02.syx` (407,845 bytes). Alesis distributed it behind a download form; owners' groups have copies |
 | N4 | Python 3.9 or later, and git (the song tools' PyTorch can lag the newest Python release) |

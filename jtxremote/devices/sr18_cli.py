@@ -7,6 +7,7 @@
     sr18 send-recovery RECOVERY.syx                                                (port; unit in Download Ready)
     sr18 bank build WAV_DIR --dump DUMP --out OUT_DIR                              (offline, no device)
     sr18 check-factory [--dump OWN_DUMP]                                           (read-only, port; V2.07)
+    sr18 identify                                                                  (read-only, port; V2.07)
 
 Wired in through `SR18.cli_verbs()`; the decoding is `sr18_soundrom.SoundRom`, driven live by `SR18.read_flash`.
 `--detail` reads each sample's header (rate / length / loop); `--usage` maps sounds<->samples and kits.
@@ -488,6 +489,21 @@ def bank(dev, rest, out):
         out(ln)
 
 
+def identify(dev, rest, out):
+    """Which product the unit runs as (the app's product byte, one peek) and which header it answered with. A
+    disagreement between the two is a warning; an XR20 is allowed everything, untested."""
+    from . import sr18 as S
+    ident = _unit(dev, out).identify()
+    header = S.HEADER_NAMES.get(ident["header"], "?")
+    out(f"{ident['product']}  (product byte {S.PRODUCT_BYTE:#x} = {ident['byte']}; replies carry the {header} header)")
+    if ident["warning"]:
+        out(f"warning: {ident['warning']}")
+    if ident["key"] == "xr20":
+        out(S.XR20_UNTESTED)
+    elif ident["key"] is None:
+        out("the product byte is neither 0 (SR-18) nor 1 (XR20): the app treats any non-zero value as an XR20")
+
+
 def _panel(dev, out):
     from . import sr18_writer as W
     return W.Panel(_unit(dev, out))
@@ -540,6 +556,7 @@ def verbs():
         "firmware-build": (False, firmware_build),
         "firmware-send": (True, firmware_send),
         "check-factory": (True, check_factory),
+        "identify": (True, identify),
         "bank": (False, bank),
         "install": (None, install),
         "factory-rom": (True, factory_rom),

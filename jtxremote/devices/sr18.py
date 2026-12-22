@@ -6,9 +6,10 @@ the host side of it. Flashing it can brick the unit; see the write-up below.
 
 Capability now: **Monitor** — ping / peek / poke / call, over `F0 00 00 0E 2D 08 <op> … F7` (the XR20 header
 `F0 47 6E 08 …` reaches the same code; replies use the SR-18 header). A stock unit ignores command `0x08`, so
-`ping()` says whether V2.07 is running. Built on that, `read_flash`/`read_bank`/`select_bank` download the banked
-parallel NOR (boot loader, app, and the **sound ROM** / sample banks) by wrapping peek + the `0x20100000` bank
-latch — reading is non-destructive and the latch is restored to bank 0. A `FakeSR18` Port is included for tests.
+`ping()` says whether V2.07 is running, and `identify()` which product it runs as (the app's product byte, below).
+Built on that, `read_flash`/`read_bank`/`select_bank` download the banked parallel NOR (boot loader, app, and the
+**sound ROM** / sample banks) by wrapping peek + the `0x20100000` bank latch — reading is non-destructive and the
+latch is restored to bank 0. A `FakeSR18` Port is included for tests.
 
 Staged for later increments (built and proven off line, not yet run on a unit): RemotePanel (key injection by
 posting the key message; screen read by peeking the LCD buffer), the remote channel-set helper (poke the Setup
@@ -27,6 +28,7 @@ from ..core.capabilities import Monitor
 from ..core.registry import register
 
 HDR = (0x00, 0x00, 0x0E, 0x2D)          # Alesis, product 0x2D (SR-18); replies use this
+XR20_HDR = (0x47, 0x6E)                 # Akai, product 0x6E (XR20): the parser takes it too
 MON_CMD = 0x08                          # the monitor command byte V2.07 adds to the dispatcher
 PING, PEEK, POKE, CALL = 0x00, 0x01, 0x02, 0x03
 REPLY, ERROR = 0x40, 0x7F               # reply op = request op | 0x40; 0x7F is an error
@@ -72,6 +74,26 @@ def _refuse_core_mmr(addr: int, length: int, what: str) -> None:
                         f"a core-MMR access faults and wedges the unit (power-cycle). Refused.")
 
 
+# Which product the app runs as. At start-up the 1.02 app (and so V2.07) writes ONE byte here (code at 0x023BC:
+# B[0x42EBE4] = (probe == 0)) and forks on it in about sixteen places: zero gives "Alesis"/"SR18", non-zero
+# "Akai"/"XR20". The XR20 is the same LD32 board and very likely runs the same image (unconfirmed: the Akai update
+# file has not been compared). Read from the firmware; untested on a unit. Reading it is a plain one-byte peek.
+PRODUCT_BYTE = 0x0042EBE4
+PRODUCTS = {"sr18": "Alesis SR-18", "xr20": "Akai XR20"}
+HEADER_NAMES = {"sr18": "SR-18", "xr20": "XR20"}
+XR20_UNTESTED = ("Akai XR20: untested on a unit. Writes are allowed, but nothing has been tried on an XR20; its "
+                 "factory sounds differ from an SR-18's.")
+
+
+def product_of(byte: int):
+    """(key, name) for the product byte: 0 -> sr18, 1 -> xr20 (what the app stores), else (None, "unknown (byte N)")."""
+    if byte == 0:
+        return "sr18", PRODUCTS["sr18"]
+    if byte == 1:
+        return "xr20", PRODUCTS["xr20"]
+    return None, f"unknown (byte {byte})"
+
+
 def channel_addr(layer: str) -> int:
     if layer not in LAYERS:
         raise KeyError(f"layer is one of {sorted(LAYERS)}")
@@ -113,8 +135,19 @@ def from_nibbles(payload) -> bytes:
     return bytes(((payload[i] & 0x0F) << 4) | (payload[i + 1] & 0x0F) for i in range(0, n, 2))
 
 
-def frame(op: int, payload=()) -> list[int]:
+def frame(op: int, payload=(), product: str = "sr18") -> list[int]:
+    """One monitor message. `product="xr20"` uses the XR20 header `F0 47 6E 08` (the simulator's XR20 replies)."""
+    if product == "xr20":
+        return [0xF0, *XR20_HDR, MON_CMD, op, *payload, 0xF7]
     return [0xF0, *HDR, MON_CMD, op, *payload, 0xF7]
+
+
+def header_of(msg):
+    """Which header a monitor message carries: "sr18", "xr20", or None (not one of ours)."""
+    m = list(msg)
+    if parse(m) is None:
+        return None
+    return "sr18" if m[1:5] == list(HDR) else "xr20"
 
 
 def parse(msg):
@@ -149,6 +182,7 @@ class SR18(Monitor):
     def __init__(self, port=None, reply_timeout: float = 1.0):
         self.port = port
         self.reply_timeout = reply_timeout
+        self.last_header = None          # "sr18" / "xr20": the header of the last reply taken
 
     # -- transport
     def _send(self, op, payload=()):
@@ -173,6 +207,7 @@ class SR18(Monitor):
                 raise MonitorRefused(f"monitor error for op {want_op - REPLY:#x} (refused op "
                                      f"{'?' if refused is None else refused})", refused)
             if p[0] == want_op:
+                self.last_header = header_of(m)
                 return p[1]
         return None
 
@@ -201,6 +236,23 @@ class SR18(Monitor):
         and silence both give None here; `ping_state` tells them apart)."""
         state, value = self.ping_state(timeout)
         return value if state == "ok" else None
+
+    def identify(self) -> dict:
+        """Which product the unit runs as: one read-only peek of `PRODUCT_BYTE`. Returns `{"byte", "key", "product",
+        "header", "warning"}`: `key` "sr18" / "xr20" / None, `product` "Alesis SR-18" / "Akai XR20" /
+        "unknown (byte N)", `header` the header the peek reply came with ("sr18" / "xr20"), and `warning` a sentence
+        when the byte and the header disagree (else None). A disagreement is reported, never refused. An XR20 is
+        allowed everything an SR-18 is, untested (`XR20_UNTESTED`). Raises SR18Error if the peek is not answered."""
+        b = self.peek(PRODUCT_BYTE, 1)[0]
+        key, name = product_of(b)
+        header = self.last_header
+        warning = None
+        if key is not None and header is not None and header != key:
+            warning = (f"the product byte says {name} but the reply came with the {HEADER_NAMES[header]} header")
+            if key == "xr20" and header == "sr18":
+                warning += (" (V2.07's monitor as built replies with the SR-18 header on both products, so an XR20 "
+                            "on V2.07 is expected to answer this way)")
+        return {"byte": b, "key": key, "product": name, "header": header, "warning": warning}
 
     def peek(self, addr: int, length: int) -> bytes:
         _refuse_core_mmr(addr, length, "peek")
@@ -331,14 +383,18 @@ class SR18(Monitor):
 
 # ---- a simulated SR-18 on V2.07 (a Port) for tests -------------------------------------------------------
 class FakeSR18:
-    """A fake Port modelling an SR-18/XR20 on V2.07: answers ping/peek/poke/call over a RAM map. `os="1.02"`
+    """A fake Port modelling an SR-18/XR20 on V2.07: answers ping/peek/poke/call over a RAM map. `product="xr20"`
+    sets the product byte and answers with the XR20 header (V2.07 itself replies with the SR-18 header). `os="1.02"`
     models a stock unit that ignores the monitor command. `calls[target] = value` sets what a call returns; a
     poke into a refused region (sample flash / serial flash / peripheral MMRs) is dropped unless `unsafe=True`."""
 
     MON_VER, MON_SIG = 0x01, 0x4D
 
-    def __init__(self, os: str = "V2.07", unsafe: bool = False, nor=None):
+    def __init__(self, os: str = "V2.07", unsafe: bool = False, nor=None, product: str = "sr18"):
+        if product not in PRODUCTS:
+            raise ValueError(f"product is one of {sorted(PRODUCTS)}")
         self.os = os
+        self.product = product
         self.unsafe = unsafe
         self.nor = None if nor is None else bytes(nor)   # a flat NOR image (abs flash offset), else synthetic
         self.mem: dict[int, int] = {}
@@ -349,6 +405,7 @@ class FakeSR18:
         self._bank = 0                             # the currently latched NOR bank (set via 0x20100000)
         for name, ch in self._factory.items():     # factory channels in RAM at boot
             self.mem[channel_addr(name)] = ch
+        self.mem[PRODUCT_BYTE] = 1 if product == "xr20" else 0
 
     @staticmethod
     def _norbyte(bank: int, off: int) -> int:
@@ -376,7 +433,7 @@ class FakeSR18:
                 or 0x20000000 <= addr <= 0x2FFFFFFF)        # the parallel/serial flash windows
 
     def _reply(self, op, payload=()):
-        self._out.append(bytes(frame(op, payload)))
+        self._out.append(bytes(frame(op, payload, self.product)))
 
     def send(self, msg):
         p = parse(msg)

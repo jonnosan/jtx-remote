@@ -27,6 +27,7 @@ Some devices add their own verbs. The SR-18's read the factory sound ROM (all re
     sr18 send-recovery RECOVERY.syx    stream a recovery download to a unit held in "Download Ready" (hold REC)
     sr18 firmware-build STOCK.syx OUT.syx   the V2.07 monitor firmware from your own stock 1.02 update (offline)
     sr18 firmware-send FILE.syx        send stock 1.02 or V2.07 to a unit in "Download Ready" (hold REC)
+    sr18 identify                      SR-18 or Akai XR20 (the app's product byte) and the header it answered with
 
 On V2.07 the SR-18 also takes a song from `sr18song build` and plays it, with nobody at the unit (port):
 

@@ -483,3 +483,37 @@ def test_v2_install_then_factory_rom_reading_back(tmp_path, small_nor, monkeypat
         W.factory_rom(d, dump, go=True, **QUIET, stub=W.V2)
     assert W.factory_rom(d, dump, go=True, **QUIET, stub=W.V2, put_back=1) == [0xA0000]   # read back, put back
     assert bytes(sim.nor[:len(rom)]) == rom and not sim.violations
+
+
+def test_product_setting_sets_the_byte_and_the_reply_header():
+    sim = M.SimSR18()
+    d = S.SR18(sim)
+    assert sim.product == "sr18" and d.identify()["product"] == "Alesis SR-18"
+    assert d.last_header == "sr18"
+    xr = M.SimSR18(product="xr20", record=True)
+    d = S.SR18(xr)
+    r = d.identify()
+    assert (r["byte"], r["key"], r["header"], r["warning"]) == (1, "xr20", "xr20", None)
+    assert xr.transcript[-1][1][:4] == b"\xf0\x47\x6e\x08"
+    xr.power_cycle()                        # the app writes the byte again at start-up
+    assert xr.ram[S.PRODUCT_BYTE] == 1
+    with pytest.raises(ValueError):
+        M.SimSR18(product="SR-18")
+
+
+def test_an_xr20_takes_a_sector_write_and_a_restore(tmp_path, monkeypatch):
+    """Writes are allowed on an XR20 (untested on a unit): the same writer, the XR20's reply header."""
+    rom = _build_rom()
+    sim = M.SimSR18(nor=rom, product="xr20")
+    d = S.SR18(sim)
+    W.load_writer(d)
+    s = 0xA0000
+    sect = bytearray(rom[s:s + W.SECTOR])
+    sect[0x100:0x200] = bytes(range(256))
+    W.rmw_sector(d, s, bytes(sect), rom[s:s + W.SECTOR], **QUIET)
+    assert bytes(sim.nor[s:s + W.SECTOR]) == bytes(sect) and d.last_header == "xr20"
+    blocks = f.allocate({(f.SETUP, 0): f.setup_file(None)})
+    monkeypatch.setattr(W, "time", sim.clock)
+    W.restore(d, b"".join(f.restore_messages(blocks)), **QUIET)
+    assert bytes(sim.sf[:len(b"".join(blocks))]) == b"".join(blocks)
+    assert not sim.violations

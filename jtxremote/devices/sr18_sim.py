@@ -30,6 +30,10 @@ own error codes: an erase, program or copy below 0x80000, past 32 MB or across a
 misaligned one too (E_ALIGN), touching nothing; v1's ops 1 and 2 give E_OP; `dma_stuck` makes a NOR op give
 E_BUSY (the sample DMA never stopped) with nothing touched.
 
+`product="xr20"` is an Akai XR20 (same board, same app): the app's product byte (`sr18.PRODUCT_BYTE`) reads 1 and
+the monitor's replies carry the XR20 header `F0 47 6E 08` (V2.07 as built replies with the SR-18 header on both
+products; the sim answers with the product's own so a host can tell them apart in tests). Untested on a unit.
+
 `os="1.02"` is a stock unit: it ignores the monitor command and answers nothing. `os="auto"` decides at each power
 on from the version string in the app image (NOR 0x62AF4: "V2.07" answers, anything else is silent), so a sim
 flashed with V2.07 through the boot loader starts answering after `power_cycle()`.
@@ -82,8 +86,9 @@ class SimClock:
 
 
 class SimSR18:
-    """A simulated SR-18 Port. Attributes worth reading in a test: `nor` (bytearray, 32 MB), `sf` (bytearray, 1 MB),
-    `ram` (bytearray), `bank` (latched NOR bank), `mode` ("app" | "download"), `os`, `wedged` (None or why),
+    """A simulated SR-18 (or XR20: `product`) Port. Attributes worth reading in a test: `nor` (bytearray, 32 MB),
+    `sf` (bytearray, 1 MB), `ram` (bytearray), `bank` (latched NOR bank), `mode` ("app" | "download"), `os`,
+    `product`, `wedged` (None or why),
     `violations` (every rule broken), `fn_calls` ([(fn, a, b)] run through stub op 8), `poked` ([(addr, n)] wire
     pokes), `transcript` ([("in"|"out", bytes)] when `record`), and in download mode `download_state`
     ("ready" | "csum" | "overflow") and `download_bytes` (the loader's kB counter, in bytes)."""
@@ -92,7 +97,10 @@ class SimSR18:
 
     def __init__(self, os: str = "V2.07", nor=None, sf=None, *, strict: bool = True, run: int = W.RUN,
                  clock=None, op_seconds=None, record: bool = False, screen: str = "Rock 1", note_bank: int = 0x10,
-                 thru: bool = False, duplicate: bool = False):
+                 thru: bool = False, duplicate: bool = False, product: str = "sr18"):
+        if product not in S.PRODUCTS:
+            raise ValueError(f"product is one of {sorted(S.PRODUCTS)}")
+        self.product = product
         self.os_setting = os
         self.nor = bytearray(b"\xff") * NOR_BYTES
         if nor is not None:
@@ -130,6 +138,7 @@ class SimSR18:
         self.ram[W.SCREEN:W.SCREEN + 24] = self.screen_text.encode("latin1")[:24].ljust(24, b" ")
         for name in S.LAYERS:
             self.ram[S.channel_addr(name)] = self._stored.get(name, self._factory[name])
+        self.ram[S.PRODUCT_BYTE] = 1 if self.product == "xr20" else 0     # the app's start-up product probe
         self.mode = "download" if hold == "REC" else "app"
         self.download_state, self.download_bytes = "ready", 0
         self.os = self.os_setting
@@ -211,7 +220,7 @@ class SimSR18:
         self._log("out", msg)
 
     def _reply(self, op, payload=()):
-        m = bytes(S.frame(op, payload))
+        m = bytes(S.frame(op, payload, self.product))
         self._emit(m)
         if self.duplicate:
             self._emit(m)
