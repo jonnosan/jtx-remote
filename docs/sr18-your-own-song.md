@@ -71,8 +71,11 @@ The unit works as before; SYSTEM SETUP's version page now reads `V2.07`.
 jtx-remote --port "MIDI" sr18 dump-rom my-sr18-dump/
 ```
 
-This reads all 32 MB, one 1 MB bank at a time, and only reads. It takes about 6 hours over DIN. Stop it whenever you
-like: run the same command again and it carries on. When all 32 banks are in it writes `SHA256SUMS`, and the
+This reads all 32 MB, one 1 MB bank at a time, and only reads the NOR (it loads a small helper into the unit's RAM,
+gone at the next power-off). It takes about 6 hours over DIN. MIDI replies carry no checksum, so after each 128 KB
+sector the unit hashes that sector itself and the hash is compared with the bytes received; a sector that differs
+is read again (three reads, then it stops and says so; run it again). Stop it whenever you like: run the same command
+again and it carries on, checking the part it had already read first. When all 32 banks are in it writes `SHA256SUMS`, and the
 commands that write the sound ROM refuse to run without a complete, checked copy. **Keep this folder**: it is your
 unit's factory sound ROM, and the song tools also take the stock sounds they need from it. (It is Alesis' content:
 for your own use, not to share.)

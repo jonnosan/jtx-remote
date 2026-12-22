@@ -9,8 +9,9 @@ wedges (`strict=False`: no more replies until `power_cycle()`):
 
 - at most `run` (6) data pokes between two calls. This is the writer's policy, not a limit of the unit (the wedge
   it was meant to avoid turned out to be an address, below), so breaking it does not wedge the sim: the poke is
-  recorded in `violations`, then stored and answered as the unit does. The stub's own load (14 pokes back to back) and the bank latch (`dump_rom` sets it before every 16 KB piece, with no call
-  between, for 6 hours on the unit) do not count;
+  recorded in `violations`, then stored and answered as the unit does. The stub's own load (14 pokes back to
+  back) and the bank latch (`dump_rom` sets it before every 16 KB piece, with no call between, for 6 hours on the
+  unit) do not count;
 - a peek or poke of the Blackfin core MMRs (>= 0xFFE00000) halts the unit;
 - a poke into 0x200210-0x20023F (live app code; measured) wedges it;
 - key code 9 (RECORD SETUP) posted through the stub freezes it;
@@ -24,6 +25,9 @@ is latched when the call runs, and a Note On re-latches the bank (`note_bank`), 
 `os="1.02"` is a stock unit: it ignores the monitor command and answers nothing. `os="auto"` decides at each power
 on from the version string in the app image (NOR 0x62AF4: "V2.07" answers, anything else is silent), so a sim
 flashed with V2.07 through the boot loader starts answering after `power_cycle()`.
+
+A peek reply carries no checksum, so a byte garbled on the line arrives as data: `garble(nor_off)` flips one byte
+of the next peek reply that covers that NOR offset (once), as a test of `dump_rom`'s on-unit check.
 
 Deterministic: nothing sleeps. `clock` (a `SimClock` unless given) advances by each message's time on a
 31250-baud line and by `op_seconds` per stub op, and by `timeout` when `recv` finds nothing, so a test can give
@@ -96,6 +100,7 @@ class SimSR18:
         self.violations: list[str] = []
         self.fn_calls: list[tuple[int, int, int]] = []
         self.poked: list[tuple[int, int]] = []
+        self.garbles: list[int] = []               # NOR offsets whose next peek reply is garbled (once each)
         self._factory = {"drums": 10, "perc": 10, "bass": 1}
         self._stored: dict[str, int] = {}          # the Setup as save_setup wrote it
         self.power_cycle()
@@ -122,6 +127,10 @@ class SimSR18:
             self.os = "V2.07" if bytes(self.nor[VERSION_AT:VERSION_AT + 5]) == b"V2.07" else "1.02"
 
     reboot = power_cycle
+
+    def garble(self, nor_off: int) -> None:
+        """Flip one byte of the next peek reply that covers NOR `nor_off` (the NOR itself is unchanged)."""
+        self.garbles.append(nor_off)
 
     def relatch(self, bank: int) -> None:
         """What playing a sample does to the NOR latch: point it at another bank."""
@@ -152,7 +161,7 @@ class SimSR18:
             a, n = S.from_v7(pl[0:5]), S.from_v7(pl[5:7])
             if a + max(n, 1) > S.CORE_MMR_LO:
                 return self._break(f"peek {a:#x}: the core MMRs halt the unit", wedge=True)
-            self._reply(S.PEEK | S.REPLY, [*pl[0:7], *S.nibbles(self._read(a, n))])
+            self._reply(S.PEEK | S.REPLY, [*pl[0:7], *S.nibbles(self._garbled(a, self._read(a, n)))])
         elif op == S.POKE and len(pl) >= 7:
             self._poke(pl)
         elif op == S.CALL and len(pl) >= 5:
@@ -211,6 +220,18 @@ class SimSR18:
         if addr + n <= RAM_BYTES:
             return bytes(self.ram[addr:addr + n])
         return bytes(self.ram[addr + i] if addr + i < RAM_BYTES else self.mem.get(addr + i, 0) for i in range(n))
+
+    def _garbled(self, addr: int, data: bytes) -> bytes:
+        if not self.garbles or not S.FLASH_WINDOW <= addr < S.FLASH_WINDOW + S.FLASH_BANK_BYTES:
+            return data
+        o = self.bank * S.FLASH_BANK_BYTES + addr - S.FLASH_WINDOW
+        for g in self.garbles:
+            if o <= g < o + len(data):
+                self.garbles.remove(g)
+                data = bytearray(data)
+                data[g - o] ^= 0x01
+                return bytes(data)
+        return data
 
     def _write_ram(self, addr: int, data: bytes) -> None:
         if addr + len(data) <= RAM_BYTES:

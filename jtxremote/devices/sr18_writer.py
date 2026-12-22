@@ -276,40 +276,93 @@ def factory_rom(d, dump_dir, go=False, log=print, was=()):
 
 # ---- reading the factory sound ROM (the way back) ---------------------------------------------------------------
 NUM_BANKS, PIECE_READ = 32, 0x4000
+READ_TRIES = 3                         # reads of one sector (the first and two re-reads) before dump_rom gives up
+
+
+class DumpError(WriteError):
+    pass
+
+
+def ensure_writer(d):
+    """Load the stub unless it is in RAM already (peeked back: a power-cycle mid-run loses it, and calling the stub
+    when it is not there crashes the unit)."""
+    if d.peek(FW_CODE, len(FLASHWRITE)) != FLASHWRITE:
+        load_writer(d)
+
+
+def _read_sector(d, fh, b, s, n, ref, done, got, t0, log):
+    """Peek the `n` bytes at bank-relative `s` of bank `b`, 16 KB at a time (the latch selected before each
+    piece), each piece written to `fh` at its offset and flushed as it arrives. Returns the bytes."""
+    out = bytearray()
+    for off in range(s, s + n, PIECE_READ):
+        d.select_bank(b)
+        data = d.peek(WINDOW + off, min(PIECE_READ, s + n - off))
+        fh.seek(off)
+        fh.write(data)
+        fh.flush()
+        out += data
+        got[0] += len(data)
+        same = ""
+        if ref is not None and (ref / done.name).exists():
+            with open(ref / done.name, "rb") as rf:
+                rf.seek(off)
+                same = ", same as the dump" if rf.read(len(data)) == data else ", DIFFERS from the dump"
+        rate = got[0] / max(time.monotonic() - t0, 1e-6)
+        log(f"  bank {b:02d}  {off + len(data):#08x} of {BANK:#08x}  ({rate / 1024:.1f} KB/s{same})")
+    return bytes(out)
+
+
+def _sector_ok(d, b, s, data):
+    """The unit's hash of the sector (stub op 5 over the bank's window, the latch selected just before) against
+    hash16 of the bytes we hold."""
+    ensure_writer(d)
+    return nor_hash(d, b * BANK + s, len(data)) == hash16(data)
 
 
 def dump_rom(d, out_dir, banks=range(32), compare=None, log=print):
-    """Copy the NOR, 1 MB a bank, into OUT_DIR/bank_NN.bin, read only (the bank latch is the one write). About 6 h
-    over DIN. Resumable: a whole bank file is skipped, a `.part` is carried on from its end. `compare`: a dump
-    already made; each 16 KB piece is checked against it as it arrives. When all 32 banks are there, writes
-    SHA256SUMS (what `install`, `factory-rom` and `build-recovery` check before they trust the dump)."""
+    """Copy the NOR, 1 MB a bank, into OUT_DIR/bank_NN.bin, read only (the bank latch is the one write; the stub is
+    loaded into RAM and run for its hash). About 6 h over DIN. Peek replies carry no checksum, so each 128 KB sector
+    is checked on the unit once it is in: the stub's hash of the sector (op 5) must equal hash16 of the bytes
+    received, else the sector is read again (READ_TRIES reads in all, then DumpError, the `.part` cut back to the
+    sector's start). Resumable: a whole bank file is skipped, a `.part` is carried on from its end (its whole
+    sectors are checked on the unit first, the one it stopped in when it is complete). `compare`: a dump already
+    made; each 16 KB piece is checked against it as it arrives. When all 32 banks are there, writes SHA256SUMS
+    (what `install`, `factory-rom` and `build-recovery` check before they trust the dump)."""
     import hashlib
     out = pathlib.Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
     ref = pathlib.Path(compare) if compare else None
-    t0, got = time.monotonic(), 0
+    t0, got = time.monotonic(), [0]
+    sector = min(SECTOR, BANK)
     try:
         for b in banks:
             done = out / f"bank_{b:02d}.bin"
             if done.exists() and done.stat().st_size == BANK:
                 continue
             part = out / f"bank_{b:02d}.part"
-            have = part.stat().st_size if part.exists() else 0
-            with open(part, "ab") as fh:
-                for off in range(have, BANK, PIECE_READ):
-                    d.select_bank(b)
-                    data = d.peek(WINDOW + off, PIECE_READ)
-                    fh.write(data)
-                    fh.flush()
-                    got += len(data)
-                    same = ""
-                    if ref is not None and (ref / done.name).exists():
-                        with open(ref / done.name, "rb") as rf:
-                            rf.seek(off)
-                            same = ", same as the dump" if rf.read(PIECE_READ) == data else ", DIFFERS from the dump"
-                    rate = got / max(time.monotonic() - t0, 1e-6)
-                    log(f"  bank {b:02d}  {off + PIECE_READ:#08x} of {BANK:#08x}  ({rate / 1024:.1f} KB/s"
-                        f"{same})")
+            part.touch()
+            with open(part, "r+b") as fh:
+                have = fh.seek(0, 2)
+                for s in range(0, BANK, sector):
+                    if s + sector <= have:                         # read by an earlier run: check it on the unit
+                        fh.seek(s)
+                        data = fh.read(sector)
+                    else:                                          # carry on from where the `.part` ends
+                        fh.seek(s)
+                        data = fh.read(max(0, have - s))
+                        data += _read_sector(d, fh, b, s + len(data), sector - len(data), ref, done, got, t0, log)
+                    tries = 1
+                    while not _sector_ok(d, b, s, data):
+                        if tries >= READ_TRIES:
+                            fh.truncate(s)
+                            raise DumpError(f"bank {b:02d} sector {s:#07x}: the unit's hash still differs from the "
+                                            f"bytes received after {READ_TRIES} reads; the .part ends before it. "
+                                            f"Run it again.")
+                        log(f"  bank {b:02d}  sector {s:#07x}: the unit's hash differs from the bytes received; "
+                            f"reading it again")
+                        data = _read_sector(d, fh, b, s, sector, ref, done, got, t0, log)
+                        tries += 1
+                    log(f"  bank {b:02d}  sector {s:#07x} checked on the unit")
             part.rename(done)
             log(f"bank {b:02d} done")
     finally:

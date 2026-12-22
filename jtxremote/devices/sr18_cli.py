@@ -313,6 +313,8 @@ def dump_rom(dev, rest, out):
         W.dump_rom(_unit(dev, out), pos[0], banks, compare=vals.get("--compare"), log=out)
     except KeyboardInterrupt:
         out("stopped; run the same command again to carry on")
+    except W.DumpError as e:
+        raise SystemExit(str(e))
 
 
 def restore(dev, rest, out):

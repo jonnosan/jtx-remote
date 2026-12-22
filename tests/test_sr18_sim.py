@@ -295,3 +295,96 @@ def test_a_firmware_update_through_the_loader_brings_up_the_monitor(monkeypatch)
     sim.power_cycle()
     assert d.ping_state()[0] == "ok"
     assert bytes(sim.nor[M.VERSION_AT:M.VERSION_AT + 5]) == b"V2.07" and not sim.violations
+
+
+def _kinds(transcript):
+    """The host's frames as (op, detail): the latch, stub load, params, data pokes told apart by address."""
+    out = []
+    for way, m in transcript:
+        if way != "in":
+            continue
+        op, pl = S.parse(m)
+        a = S.from_v7(pl[0:5])
+        if op == S.PEEK:
+            out.append("peek-stub" if a >= W.FW_CODE and a < W.FW_CODE + len(W.FLASHWRITE) else "peek-nor")
+        elif op == S.POKE:
+            out.append({S.FLASH_BANK_LATCH: "latch", W.FW_PARAMS: "params"}.get(a, "load" if W.FW_CODE <= a <
+                       W.FW_CODE + len(W.FLASHWRITE) else f"poke {a:#x}"))
+        elif op == S.CALL:
+            out.append("call")
+    return out
+
+
+def _collapse(kinds):
+    out = []
+    for k in kinds:
+        if out and out[-1][0] == k:
+            out[-1][1] += 1
+        else:
+            out.append([k, 1])
+    return [(k, n) for k, n in out]
+
+
+def test_dump_rom_checks_each_sector_on_the_unit(tmp_path, monkeypatch):
+    monkeypatch.setattr(W, "BANK", 2 * W.SECTOR)                  # the first 256 KB of a bank: two sectors
+    nor = bytes((i * 7 + (i >> 12)) & 0xFF for i in range(2 * S.FLASH_BANK_BYTES))
+    d, sim = unit(nor, record=True)
+    monkeypatch.setattr(W, "time", sim.clock)
+    W.dump_rom(d, tmp_path, banks=[1], **QUIET)
+    assert (tmp_path / "bank_01.bin").read_bytes() == nor[S.FLASH_BANK_BYTES:S.FLASH_BANK_BYTES + 2 * W.SECTOR]
+    assert not sim.violations and sim.bank == 0
+    per_piece = -(-W.PIECE_READ // S.MON_MAX_PEEK)
+    stub = -(-len(W.FLASHWRITE) // S.MON_MAX_PEEK)
+    load = -(-len(W.FLASHWRITE) // S.MON_MAX_POKE)
+    piece = [("latch", 1), ("peek-nor", per_piece)]
+    assert _collapse(_kinds(sim.transcript)) == _collapse(
+        [k for k, n in piece * 8 + [("peek-stub", stub), ("load", load), ("latch", 1), ("params", 1), ("call", 1)]
+         + piece * 8 + [("peek-stub", stub), ("latch", 1), ("params", 1), ("call", 1), ("latch", 1)]
+         for k in [k] * n])
+
+
+def test_dump_rom_reads_a_garbled_sector_again(tmp_path, monkeypatch):
+    monkeypatch.setattr(W, "BANK", 2 * W.SECTOR)
+    nor = bytes((i * 7 + (i >> 12)) & 0xFF for i in range(2 * S.FLASH_BANK_BYTES))
+    d, sim = unit(nor)
+    monkeypatch.setattr(W, "time", sim.clock)
+    sim.garble(S.FLASH_BANK_BYTES + W.SECTOR + 0x1234)            # one byte of the second sector, once
+    said = []
+    W.dump_rom(d, tmp_path, banks=[1], log=said.append)
+    assert (tmp_path / "bank_01.bin").read_bytes() == nor[S.FLASH_BANK_BYTES:S.FLASH_BANK_BYTES + 2 * W.SECTOR]
+    again = [x for x in said if "reading it again" in x]
+    assert len(again) == 1 and "sector 0x20000" in again[0] and not sim.garbles and not sim.violations
+
+
+def test_dump_rom_gives_up_after_its_tries_and_cuts_the_part_back(tmp_path, monkeypatch):
+    monkeypatch.setattr(W, "BANK", 2 * W.SECTOR)
+    nor = bytes((i * 7 + (i >> 12)) & 0xFF for i in range(2 * S.FLASH_BANK_BYTES))
+    d, sim = unit(nor)
+    monkeypatch.setattr(W, "time", sim.clock)
+    for _ in range(W.READ_TRIES):
+        sim.garble(W.SECTOR + 5)
+    with pytest.raises(W.DumpError):
+        W.dump_rom(d, tmp_path, banks=[0], **QUIET)
+    assert (tmp_path / "bank_00.part").read_bytes() == nor[:W.SECTOR]           # the checked first sector only
+    assert sim.bank == 0
+    W.dump_rom(d, tmp_path, banks=[0], **QUIET)                                  # run again: it carries on
+    assert (tmp_path / "bank_00.bin").read_bytes() == nor[:2 * W.SECTOR]
+
+
+def test_dump_rom_resume_checks_the_part_and_reloads_the_stub(tmp_path, monkeypatch):
+    """A `.part` from an earlier run: its whole sectors are checked on the unit (a bad one read again in place), the
+    one it stopped in is carried on from its end; the stub, lost to a power-cycle, is loaded again."""
+    monkeypatch.setattr(W, "BANK", 2 * W.SECTOR)
+    nor = bytes((i * 7 + (i >> 12)) & 0xFF for i in range(2 * S.FLASH_BANK_BYTES))
+    d, sim = unit(nor)
+    monkeypatch.setattr(W, "time", sim.clock)
+    W.load_writer(d)
+    sim.power_cycle()
+    bad = bytearray(nor[:W.SECTOR + W.PIECE_READ])
+    bad[0x100] ^= 0xFF                                            # a sector an earlier, unchecked run got wrong
+    (tmp_path / "bank_00.part").write_bytes(bytes(bad))
+    said = []
+    W.dump_rom(d, tmp_path, banks=[0], log=said.append)
+    assert (tmp_path / "bank_00.bin").read_bytes() == nor[:2 * W.SECTOR]
+    assert sum("reading it again" in x for x in said) == 1
+    assert not sim.violations

@@ -172,7 +172,8 @@ jtx-remote --port "MIDI" sr18 firmware-send v207.syx
 #    power-cycle; the monitor should answer:
 jtx-remote --port "MIDI" sr18 ping
 
-# 2. copy the factory sound ROM first: it is the way back (read only; about 6 hours over DIN; resumable)
+# 2. copy the factory sound ROM first: it is the way back (read only; about 6 hours over DIN; resumable;
+#    each 128 KB sector checked against the unit's own hash of it, and read again if they differ)
 jtx-remote --port "MIDI" sr18 dump-rom MY_SR18_DUMP/
 
 # 3. the samples and keymaps into the sound ROM (about 1-2 minutes a sector; sequencer stopped)

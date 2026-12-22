@@ -30,7 +30,7 @@ Some devices add their own verbs. The SR-18's read the factory sound ROM (all re
 
 On V2.07 the SR-18 also takes a song from `sr18song build` and plays it, with nobody at the unit (port):
 
-    sr18 dump-rom DIR [--compare DUMP] copy the factory sound ROM first (resumable, ~6 h): the way back
+    sr18 dump-rom DIR [--compare DUMP] copy the factory sound ROM first (resumable, ~6 h, each sector hashed on the unit): the way back
     sr18 install BUILD_DIR --dump DIR [--go]   the song's samples and keymaps into the sound ROM
     sr18 restore RESTORE.syx [--go]    the song's patterns, Drum Sets and song into the user memory
     sr18 factory-rom --dump DIR [--was BUILD_DIR] [--go]   compare the sound ROM with the dump; --go puts it
