@@ -672,17 +672,16 @@ def test_identify_peeks_one_byte_and_never_pokes():
     assert len(sent) == 1 and S.parse(sent[0]) == (S.PEEK, [*S.v7(S.PRODUCT_BYTE, 5), *S.v7(1, 2)])
 
 
-def test_identify_flags_a_header_disagreement_but_does_not_refuse():
+def test_identify_flags_only_an_unexplained_header_disagreement():
     d, sim = dev(product="xr20")
     sim.product = "sr18"                    # byte says XR20, replies carry the SR-18 header (V2.07 as built)
     r = d.identify()
     assert r["key"] == "xr20" and r["header"] == "sr18"
-    assert "SR-18 header" in r["warning"] and "expected" in r["warning"]
+    assert r["warning"] is None             # expected on V2.07: no warning
     d, sim = dev()
     sim.product = "xr20"                    # byte says SR-18, replies carry the XR20 header
     r = d.identify()
     assert r["key"] == "sr18" and r["header"] == "xr20" and "XR20 header" in r["warning"]
-    assert "expected" not in r["warning"]
 
 
 def test_identify_unknown_byte():

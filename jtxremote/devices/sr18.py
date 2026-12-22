@@ -241,17 +241,16 @@ class SR18(Monitor):
         """Which product the unit runs as: one read-only peek of `PRODUCT_BYTE`. Returns `{"byte", "key", "product",
         "header", "warning"}`: `key` "sr18" / "xr20" / None, `product` "Alesis SR-18" / "Akai XR20" /
         "unknown (byte N)", `header` the header the peek reply came with ("sr18" / "xr20"), and `warning` a sentence
-        when the byte and the header disagree (else None). A disagreement is reported, never refused. An XR20 is
+        when the byte and the header disagree in a way V2.07 does not explain (else None). A disagreement is reported, never refused. An XR20 is
         allowed everything an SR-18 is, untested (`XR20_UNTESTED`). Raises SR18Error if the peek is not answered."""
         b = self.peek(PRODUCT_BYTE, 1)[0]
         key, name = product_of(b)
         header = self.last_header
         warning = None
-        if key is not None and header is not None and header != key:
-            warning = (f"the product byte says {name} but the reply came with the {HEADER_NAMES[header]} header")
-            if key == "xr20" and header == "sr18":
-                warning += (" (V2.07's monitor as built replies with the SR-18 header on both products, so an XR20 "
-                            "on V2.07 is expected to answer this way)")
+        # V2.07's monitor as built replies with the SR-18 header on both products, so an XR20 answering with it is
+        # expected and not worth a warning; only the reverse (an SR-18 byte with the XR20 header) is.
+        if key is not None and header is not None and header != key and not (key == "xr20" and header == "sr18"):
+            warning = f"the product byte says {name} but the reply came with the {HEADER_NAMES[header]} header"
         return {"byte": b, "key": key, "product": name, "header": header, "warning": warning}
 
     def peek(self, addr: int, length: int) -> bytes:
