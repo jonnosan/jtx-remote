@@ -215,7 +215,10 @@ class SR18(Monitor):
                 raise SR18Error(f"no peek reply for {a:#010x} (+{n})")
             if from_v7(p[0:5]) != a or from_v7(p[5:7]) != n:
                 raise SR18Error(f"peek {a:#010x}: reply echoes a different request")
-            out += from_nibbles(p[7:])[:n]
+            got = from_nibbles(p[7:])[:n]
+            if not got:                                  # else it would ask for the same bytes forever
+                raise SR18Error(f"peek {a:#010x}: the reply carries no data")
+            out += got
         return bytes(out)
 
     def poke(self, addr: int, data: bytes) -> None:

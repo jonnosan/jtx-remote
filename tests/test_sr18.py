@@ -73,6 +73,21 @@ def test_poke_sum_check_detects_a_lying_unit():
         d.poke(0x00400000, b"\x10\x20")
 
 
+def test_peek_reply_with_no_data_stops_instead_of_asking_forever():
+    d, sim = dev()
+    orig = sim.send
+
+    def empty(msg):
+        p = S.parse(msg)
+        if p and p[0] == S.PEEK:                           # echo the request, but no data
+            sim._out.append(bytes(S.frame(S.PEEK | S.REPLY, p[1][0:7])))
+            return
+        orig(msg)
+    sim.send = empty
+    with pytest.raises(S.SR18Error, match="no data"):
+        d.peek(0x00400000, 4)
+
+
 def test_refused_region_poke_is_dropped_but_acked():
     d, sim = dev()
     d.poke(0xFFC00500, b"\x01\x02")      # SPI MMRs: refused by default

@@ -8,15 +8,15 @@ on the unit. Breaking one either raises `SimRuleBroken` (`strict=True`, for test
 wedges (`strict=False`: no more replies until `power_cycle()`):
 
 - at most `run` (6) data pokes between two calls. This is the writer's policy, not a limit of the unit (the wedge
-  it was meant to avoid turned out to be an address, below), so breaking it does not wedge the sim. The stub's own
-  load (14 pokes back to back) and the bank latch (`dump_rom` sets it before every 16 KB piece, with no call
+  it was meant to avoid turned out to be an address, below), so breaking it does not wedge the sim: the poke is
+  recorded in `violations`, then stored and answered as the unit does. The stub's own load (14 pokes back to back) and the bank latch (`dump_rom` sets it before every 16 KB piece, with no call
   between, for 6 hours on the unit) do not count;
 - a peek or poke of the Blackfin core MMRs (>= 0xFFE00000) halts the unit;
 - a poke into 0x200210-0x20023F (live app code; measured) wedges it;
 - key code 9 (RECORD SETUP) posted through the stub freezes it;
 - the stub called before it is loaded crashes it;
 - an erase or program below the sound ROM (0x80000: boot loader, app, directory start) is refused here as a host
-  error, though the stub on the unit would do it (see `rmw_sector`; the absolute-offset stub is BACKLOG U6).
+  error, though the stub on the unit would do it (see `rmw_sector`; a stub taking absolute offsets is planned).
 
 The bank latch is honoured as on the unit: the stub's NOR ops take a bank-relative offset, applied to whichever bank
 is latched when the call runs, and a Note On re-latches the bank (`note_bank`), as playing a sample does.
@@ -232,9 +232,9 @@ class SimSR18:
         in_stub = W.FW_CODE <= a and a + len(data) <= W.FW_CODE + len(W.FLASHWRITE)
         if not in_stub and a != S.FLASH_BANK_LATCH:
             self.pokes_since_call += 1
-            if self.pokes_since_call > self.run_max:
-                return self._break(f"poke {a:#x}: {self.pokes_since_call} pokes without a call (at most "
-                                   f"{self.run_max})", wedge=False)
+            if self.pokes_since_call > self.run_max:            # recorded; the unit stores it and answers
+                self._break(f"poke {a:#x}: {self.pokes_since_call} pokes without a call (at most {self.run_max})",
+                            wedge=False)
         self.poked.append((a, len(data)))
         if a == S.FLASH_BANK_LATCH:
             self.bank = (int.from_bytes(data[:2], "little") >> 8) % S.FLASH_NUM_BANKS

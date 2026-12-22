@@ -139,6 +139,14 @@ def test_rules_raise_when_strict():
         d.poke(0x200210, b"\x00")
 
 
+def test_too_many_pokes_is_recorded_but_not_a_wedge():
+    d, sim = unit(strict=False)
+    for i in range(W.RUN + 2):
+        d.poke(W.BUF + i, bytes([i + 1]))                       # the 7th and 8th still land and are answered
+    assert len(sim.violations) == 2 and not sim.wedged
+    assert d.peek(W.BUF, W.RUN + 2) == bytes(range(1, W.RUN + 3))
+
+
 def test_a_wedge_silences_the_unit_until_a_power_cycle():
     d, sim = unit(strict=False)
     with pytest.raises(S.SR18Error, match="no poke reply"):
@@ -149,7 +157,7 @@ def test_a_wedge_silences_the_unit_until_a_power_cycle():
 
 
 def test_a_note_relatches_the_bank_under_the_stub():
-    """The hazard BACKLOG U6 removes: a note between `select_bank` and the stub's erase moves the erase."""
+    """The hazard an absolute-offset stub removes: a note between `select_bank` and the stub's erase moves the erase."""
     nor = bytearray(_build_rom() + b"\xff" * (W.BANK - 0xC0000))
     nor += bytes(range(256)) * (W.BANK // 256)                    # bank 1: something to lose
     d, sim = unit(bytes(nor), note_bank=1)
