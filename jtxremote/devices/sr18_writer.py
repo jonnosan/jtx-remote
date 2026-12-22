@@ -476,12 +476,21 @@ def check_factory(d, table=None, stub=V1, log=print, progress=None) -> dict:
     load_writer(d, stub)
     t0 = time.monotonic()
     hashes = sound_rom_hashes(d, stub, progress)
+    want = dict(zip(sectors, fs.hashes))
+    differ = [s for s in sectors if hashes[s] != want[s]]
+    unknown = 2 * len(differ) > len(sectors)
+    first = len(differ)
+    if differ and not unknown:
+        # Each differing sector is hashed once more before it counts: with v1 a note between the host's latch poke
+        # and the hash moves the bank, and a factory unit must not fail on that. It can't make a false match (that
+        # takes a hash16 collision with the factory sector).
+        differ = [s for s in differ if nor_hash(d, s, stub=stub) != want[s]]
     if stub is V1:
         d.select_bank(0)
-    differ = [s for s, want in zip(sectors, fs.hashes) if hashes[s] != want]
-    unknown = 2 * len(differ) > len(sectors)
     log(f"{len(sectors) - len(differ)} of {len(sectors)} sound-ROM sectors match {fs.name}"
-        f"{'; most differ: not this sound ROM' if unknown else ''} ({time.monotonic() - t0:.0f} s)")
+        f"{'; most differ: not this sound ROM' if unknown else ''}"
+        f"{f'; {first - len(differ)} matched when hashed again' if first > len(differ) else ''}"
+        f" ({time.monotonic() - t0:.0f} s)")
     return {"matches": not differ, "differ": differ, "unknown": unknown}
 
 

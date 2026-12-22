@@ -87,6 +87,28 @@ def test_one_edited_sector_is_listed(small, stub):
     assert seen == [(1, 4), (2, 4), (3, 4), (4, 4)]
 
 
+def test_a_note_mid_sweep_does_not_fail_a_factory_unit(small):
+    """v1: a note between the host's latch poke and the hash moves the bank; the differing sector is hashed again."""
+    img = _rom()
+    d, sim = _unit(img)
+    latch, n = d.select_bank, []
+
+    def select_then_note(bank):
+        latch(bank)
+        n.append(bank)
+        if len(n) == 2:
+            sim.relatch(7)                                        # a pad played just then: sector 0xa0000 misread
+    d.select_bank = select_then_note
+    logs = []
+    rep = W.check_factory(d, FT.table_from_image(img, "sim"), log=logs.append)
+    assert rep == {"matches": True, "differ": [], "unknown": False} and sim.bank == 0
+    assert "1 matched when hashed again" in logs[0]
+    sim.nor[0xA0010] ^= 0xFF                                       # a real edit still fails on the second hash
+    n.clear()
+    rep = W.check_factory(d, FT.table_from_image(img, "sim"), log=logs.append)
+    assert rep["differ"] == [0xA0000]
+
+
 def test_another_sound_rom_is_unknown_not_edits(small):
     d, _ = _unit(_rom(seed=3))
     rep = W.check_factory(d, FT.table_from_image(_rom(seed=5), "sim"), log=lambda *_: None)
