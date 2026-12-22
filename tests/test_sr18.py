@@ -716,3 +716,15 @@ def test_cli_identify(monkeypatch):
         text = "\n".join(lines)
         assert text.startswith(want) and "warning" not in text
         assert ("untested on a unit" in text) == (product == "xr20")
+
+
+def test_cli_identify_unknown_byte_gets_the_untested_note(monkeypatch):
+    """The app treats any non-zero byte as an XR20, so an unknown byte gets the XR20's untested note too."""
+    from jtxremote.devices import sr18_writer as W
+    monkeypatch.setattr(W, "MONITOR_WARMUP", 0.0)
+    d, sim = dev()
+    sim.mem[S.PRODUCT_BYTE] = 7
+    lines, out = collect()
+    assert cli.main(["sr18", "identify"], device=d, out=out) == 0
+    text = "\n".join(lines)
+    assert text.startswith("unknown (byte 7)") and "any non-zero value" in text and "untested on a unit" in text

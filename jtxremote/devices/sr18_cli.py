@@ -498,10 +498,10 @@ def identify(dev, rest, out):
     out(f"{ident['product']}  (product byte {S.PRODUCT_BYTE:#x} = {ident['byte']}; replies carry the {header} header)")
     if ident["warning"]:
         out(f"warning: {ident['warning']}")
-    if ident["key"] == "xr20":
-        out(S.XR20_UNTESTED)
-    elif ident["key"] is None:
+    if ident["key"] is None:
         out("the product byte is neither 0 (SR-18) nor 1 (XR20): the app treats any non-zero value as an XR20")
+    if ident["key"] != "sr18":
+        out(S.XR20_UNTESTED)
 
 
 def _panel(dev, out):
