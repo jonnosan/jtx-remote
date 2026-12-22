@@ -357,3 +357,7 @@ def test_the_key_table():
     p = W.Panel(Fake())
     with pytest.raises(W.WriteError, match="frozen"):
         p.press("recset")
+    for bad in (0, 49, 50, 9 + 0x100, -247, 2**32 + 9, 9.0, True, "9", "nokey", "__class__"):
+        with pytest.raises(W.WriteError):
+            p.press(bad)
+    assert not [c for c in p.d.fn_calls if c[0] == W.BROADCAST]          # nothing was posted

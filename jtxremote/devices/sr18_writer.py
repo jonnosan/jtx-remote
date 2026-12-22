@@ -715,9 +715,18 @@ class Panel:
         return self.d.peek(RUNNING, 1) != b"\x00"
 
     def press(self, key):
-        code = KEYS[key.upper()] if isinstance(key, str) else int(key)
+        if isinstance(key, str):
+            if key.upper() not in KEYS:
+                raise WriteError(f"no key {key!r} (the names are in KEYS)")
+            code = KEYS[key.upper()]
+        else:
+            code = key
         if code in REFUSED_KEYS:
             raise WriteError(f"key code {code} has frozen the unit; refused")
+        # Only the panel's own codes: the stub passes a full 32-bit word, and how the firmware treats one past 48
+        # (masked to a byte, say, so 0x109 would be RECORD SETUP) is not known.
+        if type(code) is not int or code not in KEY_NAMES:
+            raise WriteError(f"key code {code!r} is not one of the panel's keys (1..48 in KEYS); refused")
         self.call(BROADCAST, KEY_DOWN, code)
         self.call(BROADCAST, KEY_UP, code)
 
