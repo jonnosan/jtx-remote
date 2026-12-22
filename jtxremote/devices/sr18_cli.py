@@ -5,6 +5,7 @@
     sr18 get-sound <name> OUT_DIR/                                                 (read-only, port)
     sr18 build-recovery DUMP_DIR FLASH_ADDR OUT.syx                                (offline, no device)
     sr18 send-recovery RECOVERY.syx                                                (port; unit in Download Ready)
+    sr18 bank build WAV_DIR --dump DUMP --out OUT_DIR                              (offline, no device)
 
 Wired in through `SR18.cli_verbs()`; the decoding is `sr18_soundrom.SoundRom`, driven live by `SR18.read_flash`.
 `--detail` reads each sample's header (rate / length / loop); `--usage` maps sounds<->samples and kits.
@@ -277,15 +278,37 @@ def _was(rest):
 
 
 def _upload_of(build):
+    """The upload set a build used: the build folder itself when it holds slots.tsv (`sr18 bank build`), else
+    songkit's render/upload_<variant>/ beside build_<variant>/."""
+    if (build / "slots.tsv").is_file():
+        return build
     return build.parent / "render" / ("upload_" + build.name.split("_", 1)[1])
+
+
+def _write_opts(vals):
+    """--stub v1|v2 and --put-back N, shared by install and factory-rom."""
+    from . import sr18_writer as W
+    name = (vals.get("--stub") or "v1").lower()
+    if name not in W.STUBS:
+        raise SystemExit(f"--stub is v1 or v2, not {name!r}")
+    try:
+        put_back = int(vals.get("--put-back") or 0)
+    except ValueError:
+        raise SystemExit("--put-back takes a number of sectors")
+    return W.STUBS[name], put_back
+
+
+STUB_NOTE = ("--stub v2: the absolute-offset flash stub (it sets the bank latch itself, so a stray note cannot move "
+             "a write). UNTESTED ON A UNIT.")
 
 
 def install(dev, rest, out):
     """Write a song's samples and keymaps into the sound ROM (`sr18song build` made BUILD_DIR)."""
-    pos, flags, vals = _parse(rest, valopts=("--dump", "--upload", "--was"))
+    pos, flags, vals = _parse(rest, valopts=("--dump", "--upload", "--was", "--stub", "--put-back"))
     if not pos:
         raise SystemExit("usage: sr18 install BUILD_DIR --dump SOUND_ROM_DUMP [--upload UPLOAD_DIR] "
-                         "[--was EARLIER_BUILD_DIR ...] [--go]")
+                         "[--was EARLIER_BUILD_DIR ...] [--put-back N] [--stub v1|v2] [--go]")
+    stub, put_back = _write_opts(vals)
     _safety_copy(vals.get("--dump"), "install", out)
     from . import sr18_writer as W
     build = pathlib.Path(pos[0])
@@ -296,15 +319,28 @@ def install(dev, rest, out):
     if "--go" not in flags:
         out("plan only; add --go to write (sequencer stopped, no notes sent meanwhile)")
         return
-    W.install(_unit(dev, out), vals["--dump"], upload, build / "keymaps_nor.tsv", log=out, was=_was(rest))
+    if stub is W.V2:
+        out(STUB_NOTE)
+    try:
+        W.install(_unit(dev, out), vals["--dump"], upload, build / "keymaps_nor.tsv", log=out, was=_was(rest),
+                  stub=stub, put_back=put_back)
+    except W.ForeignDump as e:
+        raise SystemExit(f"refusing: {e}")
 
 
 def factory_rom(dev, rest, out):
     """Compare the whole sound ROM with the dump; with --go put every sector that differs back."""
-    _, flags, vals = _parse(rest, valopts=("--dump", "--was"))
+    _, flags, vals = _parse(rest, valopts=("--dump", "--was", "--stub", "--put-back"))
     _safety_copy(vals.get("--dump"), "factory-rom", out)
     from . import sr18_writer as W
-    W.factory_rom(_unit(dev, out), vals["--dump"], go="--go" in flags, log=out, was=_was(rest))
+    stub, put_back = _write_opts(vals)
+    if stub is W.V2:
+        out(STUB_NOTE)
+    try:
+        W.factory_rom(_unit(dev, out), vals["--dump"], go="--go" in flags, log=out, was=_was(rest), stub=stub,
+                      put_back=put_back)
+    except W.ForeignDump as e:
+        raise SystemExit(f"refusing: {e}")
 
 
 def dump_rom(dev, rest, out):
@@ -337,6 +373,31 @@ def restore(dev, rest, out):
         out("plan only; add --go to write")
         return
     W.restore(_unit(dev, out), syx, log=out)
+
+
+def bank(dev, rest, out):
+    """Offline: `bank build WAV_DIR --dump DUMP --out OUT_DIR`: a user Drum Set from up to 24 WAVs (`sr18_bank`)."""
+    pos, flags, vals = _parse(rest, valopts=("--dump", "--out", "--kit", "--name", "--keep", "--slot"))
+    if len(pos) < 2 or pos[0] != "build" or not vals.get("--dump") or not vals.get("--out"):
+        raise SystemExit("usage: sr18 bank build WAV_DIR --dump SOUND_ROM_DUMP --out OUT_DIR [--kit 0-99] "
+                         "[--name NAME] [--keep SOUND,SOUND] [--slot PAD=SAMPLE_ID,...] [--minimal]\n"
+                         "  WAV_DIR: up to 24 16-bit WAVs onto pads 1-24 in name order (1-12 DRUMS, 13-24 PERC), "
+                         "or a pads.tsv (pad, file)")
+    from . import sr18_bank as K
+    try:
+        override = dict((int(a), b) for a, b in (x.split("=", 1) for x in (vals.get("--slot") or "").split(",") if x))
+        kit = int(vals.get("--kit") or 0)
+    except ValueError:
+        raise SystemExit("--kit takes a number; --slot takes PAD=SAMPLE_ID,...")
+    keep = [x for x in (vals.get("--keep") or "").split(",") if x]
+    try:
+        plan = K.plan_bank(vals["--dump"], K.pads_from_dir(pos[1]), kit=kit, name=vals.get("--name") or "BANK",
+                           keep_sounds=keep, override=override, pattern="--minimal" not in flags)
+        lines = K.write_bank(plan, vals["--out"])
+    except K.WriteError as e:
+        raise SystemExit(f"not built: {e}")
+    for ln in lines:
+        out(ln)
 
 
 def _panel(dev, out):
@@ -390,6 +451,7 @@ def verbs():
         "send-recovery": (True, send_recovery),
         "firmware-build": (False, firmware_build),
         "firmware-send": (True, firmware_send),
+        "bank": (False, bank),
         "install": (None, install),
         "factory-rom": (True, factory_rom),
         "dump-rom": (True, dump_rom),

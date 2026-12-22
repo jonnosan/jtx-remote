@@ -143,7 +143,10 @@ def test_install_writes_the_plan_and_puts_an_earlier_song_back(monkeypatch):
     monkeypatch.setattr(W, "plan_install", lambda *a: (Reader(dump), plan, [(0, b"", "sample x")]))
     monkeypatch.setattr(W, "NOR_END", NOR_SIZE)
     u = Fake(live)
-    W.install(u, "dump", "up", "km", log=lambda *_: None)
+    with pytest.raises(W.ForeignDump) as e:                # the earlier song's sector is not explained ...
+        W.install(u, "dump", "up", "km", log=lambda *_: None)
+    assert e.value.sectors == [old] and bytes(u.nor) == bytes(live)
+    W.install(u, "dump", "up", "km", log=lambda *_: None, put_back=1)    # ... until it is allowed
     want = bytearray(dump)
     want[new:new + SECTOR] = target
     want[W.TOC_SECTOR:W.TOC_SECTOR + SECTOR] = toc
@@ -160,8 +163,37 @@ def test_factory_rom_puts_everything_back(monkeypatch):
     u = Fake(live)
     assert len(W.factory_rom(u, "dump", go=False, log=lambda *_: None)) == 2
     assert bytes(u.nor) == bytes(live)
-    W.factory_rom(u, "dump", go=True, log=lambda *_: None)
+    with pytest.raises(W.ForeignDump):
+        W.factory_rom(u, "dump", go=True, log=lambda *_: None)
+    assert bytes(u.nor) == bytes(live)
+    W.factory_rom(u, "dump", go=True, log=lambda *_: None, put_back=2)
     assert bytes(u.nor) == dump
+
+
+def test_a_foreign_dump_is_refused_and_a_stopped_run_is_not(monkeypatch):
+    """A dump of another sound ROM differs in most sectors: refused, every one listed, nothing written. A sector
+    a stopped run left part-written (pieces of the target, the rest erased) is explained and finished."""
+    dump = _dump()
+    foreign = bytearray(dump)
+    for s in range(W.SOUNDROM_LO, NOR_SIZE, SECTOR):
+        foreign[s + 1] ^= 0x40
+    monkeypatch.setattr(W, "DumpReader", lambda _: Reader(bytes(foreign)))
+    monkeypatch.setattr(W, "NOR_END", NOR_SIZE)
+    u = Fake(dump)
+    with pytest.raises(W.ForeignDump) as e:
+        W.factory_rom(u, "dump", go=True, log=lambda *_: None)
+    assert e.value.sectors == list(range(W.SOUNDROM_LO, NOR_SIZE, SECTOR)) and bytes(u.nor) == dump
+
+    new = W.SOUNDROM_LO + SECTOR
+    target = bytearray(dump[new:new + SECTOR])
+    target[W.STAGE + 3] ^= 0xFF
+    live = bytearray(dump)
+    live[new:new + SECTOR] = b"\xff" * SECTOR
+    live[new:new + W.STAGE] = target[:W.STAGE]                    # stopped after its first piece
+    monkeypatch.setattr(W, "plan_install", lambda *a: (Reader(dump), [(new, bytes(target))], [(0, b"", "sample")]))
+    u = Fake(live)
+    W.install(u, "dump", "up", "km", log=lambda *_: None)
+    assert bytes(u.nor[new:new + SECTOR]) == bytes(target)
 
 
 def _restore_syx():
@@ -248,3 +280,20 @@ def test_writes_stage_only_in_the_free_gap(monkeypatch):
     allowed = [(0x1F35B8, 0x200000), (W.FW_CODE, W.FW_CODE + len(W.FLASHWRITE)), (W.FW_PARAMS, W.FW_PARAMS + 16)]
     for a, n in u.poked:
         assert any(lo <= a and a + n <= hi for lo, hi in allowed), hex(a)
+
+
+def test_the_v2_stub_blob_and_where_it_lives():
+    """v2 is poked above the staging buffer, below the 0xFF page, and carries its signature as its last word."""
+    assert len(W.FLASHWRITE_V2) == 1016 and W.FLASHWRITE_V2[-4:] == struct.pack("<I", W.V2_SIG)
+    assert W.BUF + W.STAGE <= W.FW_CODE_V2 and W.FW_CODE_V2 + len(W.FLASHWRITE_V2) <= W.FF_PAGE_AT
+    assert W.FW_CODE + len(W.FLASHWRITE) <= W.FW_PARAMS                  # v1 still fits below the params
+    with pytest.raises(W.WriteError, match="over the v2 stub"):
+        W.poke_image(Fake(), W.FW_CODE_V2 - 16, bytes(32), stub=W.V2)
+
+
+def test_cli_write_options():
+    from jtxremote.devices import sr18_cli as C
+    assert C._write_opts({}) == (W.V1, 0)
+    assert C._write_opts({"--stub": "V2", "--put-back": "3"}) == (W.V2, 3)
+    with pytest.raises(SystemExit):
+        C._write_opts({"--stub": "v3"})

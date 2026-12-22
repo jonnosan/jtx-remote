@@ -9,7 +9,21 @@ the firmware's own page writer, 7 read it, 8 call a firmware function with two a
 - **Sound ROM** (`install`): every changed 128 KB sector is a read-modify-write on the unit: copy it to RAM, check
   the copy's hash is what we expect there, poke only the 48-byte chunks that differ, check the RAM image's hash,
   erase, program, check the NOR's hash. A mismatch before the erase leaves the NOR as it was. The sector holding
-  the sound directory goes last. About 1-2 minutes a sector over DIN.
+  the sound directory goes last. About 1-2 minutes a sector over DIN. Before writing anything, every sound-ROM
+  sector that differs from the dump must be explained (this plan, an earlier build named with `was`, or a run of
+  either that stopped part-way); otherwise the dump is taken to be another unit's or another ROM's (`ForeignDump`).
+
+**Two stubs.** `FLASHWRITE` (v1, the default; it has written every sector so far) takes NOR offsets relative to
+the bank the host latched just before the call. Playing a sample re-latches the bank (the firmware's MDMA0
+interrupt writes the latch for each job), so a note between the host's latch poke and the call, or an interrupt
+between two pages of op 3, moves an erase or a program to another bank, and bank 0's low sectors hold the boot
+loader: with v1 keep the sequencer stopped and every other MIDI source unplugged. `FLASHWRITE_V2` (`stub=V2`) takes
+**absolute** NOR offsets: per op (and per 32-byte page) it masks interrupts, waits for MDMA0 to stop, writes the
+latch itself, runs the command sequence and puts the latch back to what the app's own mapper believes; it refuses,
+touching nothing, any erase, program or copy below the sound ROM (0x80000), past 32 MB or across a 1 MB bank, and
+answers a version op so the host can tell it from v1. **V2 is UNTESTED ON A UNIT** (proved only in an instruction
+simulator, not yet published), so it runs only when asked for (`stub=V2`, `--stub v2` on the CLI) until it has.
+Its op numbers, return codes and refusals are modelled in `sr18_sim`.
 - **User data** (`restore`): the restore image written straight into the serial flash (what the SysEx restore
   does, without RESTORE mode at the panel), 0xFF over the rest, read back and hashed. Power-cycle to mount it.
 - **Panel**: screen text at 0x42EB30; keys posted as the main loop does (key-down 0x200000 / key-up 0x200001 with
@@ -50,11 +64,45 @@ FLASHWRITE = bytes.fromhex(
     "1000189508e1140048e1c0ff03911a9523e1400018549a5410080518f967010c0218f02f10000000"
 )
 FW_CODE, FW_PARAMS = 0x00425D00, 0x00426000
+# FLASHWRITE v2 (1016 bytes; the same params block and op numbers): absolute NOR offsets, the bank latch written by
+# the stub with interrupts masked, refusals below 0x80000 / past 32 MB / across a bank. UNTESTED ON A UNIT. It does
+# not fit v1's 768-byte room below the params, so it is poked at 0x1FC000, the top of the free SDRAM gap, just above
+# the 32 KB staging buffer (v1 can stay loaded beside it). Its last word is V2_SIG.
+FLASHWRITE_V2 = bytes.fromhex(
+    "00e80000e3050de100604de142002ca06da0eea0040c3018186004086d1820600408b01828600408f3183060040803193860040820194060"
+    "0408281948600408c11820e17e0004080818086004080a181060040807182d2100e1020040e15746e62000e1050040e1d0bae12000e10200"
+    "40e1d0badc2000e1ffff40e101000554000cf51306e1000046e1020000e1000040e1080000e31301000cc910370000e34c01000cfb100530"
+    "00e3270100e36b0120e1aa0000e3530120e1550000e3590120e1800000e34b0120e1aa0000e3470120e1550000e34d018061189700e36b01"
+    "00e37101303000e35a0100e31a014700060cda10de203556f9600854000cb71300e1000040e1080000e3d900000c8f10a9ac0460060c3318"
+    "370000e30e01000cbd10053000e3e90000e32d0120e1aa0000e3150120e1550000e31b012861189700e339017860189700e3350153328260"
+    "020c051808941096fa67fb2f4861189700e3290100e32f01045700e3180100e3d8004700006145518653cd2f040c9410982008600654000c"
+    "721300e1000040e1080000e39400000c4a10a9ac0e4e370000e3cb00000c7a10053000e3a600060c051818940896fe67fb2f00e3b2004700"
+    "782008600654000c5213006000e37700000c2d10370000e3b000000c5f10053000e38b004b320e4e00e1051540e10000060c0818099482c6"
+    "288410500850fe67f82f283000e38d00470005301020a9ac0e4e00e1051540e10000060c0818099482c6288410500850fe67f82fa30501e8"
+    "000010006ca0aea0eda082c60d8f0d4f4d4e050c361806300c3002e1000142e1000009e1ee0049e10100a66f6100666c00e1000140e10000"
+    "0451070c02108651fd67e82fa8a069a0eaa009e1ccfe49e10000a66f6100666c142069aca8a0e9a00260a66f6100666cca2f470000e10400"
+    "40e1d0bac42f00e1030040e1d0babf2f0060a30501e800001000850918187550a909151802e1000042e100028a090f1801e1ffff41e10f00"
+    "4d54715002e1000042e110008a0903180060100000e1010040e1d0ba100001e1ffff41e10f00485402e1000042e1002051501932a04e404f"
+    "08e1000048e1102000972400100008e1a87748e180ff009108e1000048e1102000972400100001e1ffff41e1000008e1280e48e1c0ff4260"
+    "00951054000c0518f967010cfa1308601000670108e1aa0a48e10020009700e3260027011000670108e1540548e10020009700e31c002701"
+    "100008e1080748e1c0ff0860009708e1140048e1c0ff0091100008e1040748e1c0ff0860009708e1140048e1c0ff0091100003e1000443e1"
+    "0000fb67030cfe13100001e1ffff41e11000189508e1140048e1c0ff03911a9523e1400018549a5410080618f967010cf113086010000060"
+    "1000000002005746"
+)
+FW_CODE_V2 = 0x001FC000
+V2_SIG = 0x46570002                    # op 0x7E's answer on v2 ("FW" 2); v1 answers its unknown-op 0
+E_RANGE, E_ALIGN, E_TIMEOUT, E_BUSY, E_OP = 0xBAD00001, 0xBAD00002, 0xBAD00003, 0xBAD00004, 0xBAD00005
+V2_ERRORS = {E_RANGE: "refused: below the sound ROM, past 32 MB or across a bank (nothing touched)",
+             E_ALIGN: "refused: misaligned offset or length (nothing touched)",
+             E_TIMEOUT: "the flash chip was still busy at the poll limit",
+             E_BUSY: "the sample DMA never stopped (nothing touched by this page or sector)",
+             E_OP: "not a v2 op (v1's page program and reboot are gone)"}
 BUF = 0x001F4000                       # 32 KB staging buffer in the free gap above the event pool (see above)
 STAGE = 0x8000                         # bytes staged at a time (a quarter of a sector)
 FF_PAGE_AT = 0x001FFF00                # a 256-byte page of 0xFF for filling the user memory; also in the gap
 BANK, WINDOW = 0x100000, 0x20000000
 OP_ERASE, OP_PROGRAM_BUF, OP_COPY, OP_HASH, OP_SF_WRITE, OP_SF_READ, OP_CALL, OP_NOP = 0, 3, 4, 5, 6, 7, 8, 0x7F
+OP_NOR_HASH, OP_VERSION = 9, 0x7E      # v2 only: hash NOR at an absolute offset; the stub's version
 RUN = 6                                # pokes between calls, at most
 SOUNDROM_LO, TOC_SECTOR, NOR_END = 0x80000, 0x80000, 0x2000000
 DESC = 0x124                           # a sound's keymap (MSAMPTBL descriptor) bytes
@@ -62,6 +110,31 @@ DESC = 0x124                           # a sound's keymap (MSAMPTBL descriptor) 
 
 class WriteError(RuntimeError):
     pass
+
+
+class ForeignDump(WriteError):
+    """More sound-ROM sectors differ from the dump than this plan, the earlier builds named and stopped runs of them
+    explain: the dump may be another unit's or another sound ROM's. `sectors`: the unexplained ones."""
+
+    def __init__(self, msg, sectors):
+        super().__init__(msg)
+        self.sectors = sectors
+
+
+class Stub:
+    """Which RAM stub a write uses: v1 (bank-relative offsets, the host latches the bank) or v2 (absolute offsets,
+    the stub latches the bank itself). `at` is where it is poked and called."""
+
+    def __init__(self, version: int, code: bytes, at: int):
+        self.version, self.code, self.at = version, code, at
+
+    def __repr__(self):
+        return f"FLASHWRITE v{self.version} at {self.at:#x}"
+
+
+V1 = Stub(1, FLASHWRITE, FW_CODE)
+V2 = Stub(2, FLASHWRITE_V2, FW_CODE_V2)     # UNTESTED ON A UNIT
+STUBS = {"v1": V1, "v2": V2}
 
 
 # ---- the stub --------------------------------------------------------------------------------------------------
@@ -72,36 +145,55 @@ def hash16(data: bytes) -> int:
     return h
 
 
-def load_writer(d):
-    d.poke(FW_CODE, FLASHWRITE)
+def load_writer(d, stub=V1):
+    """Poke the stub into RAM. v2 is then asked its version: anything but V2_SIG means it is not running as built,
+    and nothing more is done with it."""
+    d.poke(stub.at, stub.code)
+    if stub is V2 and op(d, OP_VERSION, stub=V2) != V2_SIG:
+        raise WriteError("the v2 stub did not answer its version: not used")
 
 
-def op(d, code, off=0, src=0, n=0, timeout=None):
+def op(d, code, off=0, src=0, n=0, timeout=None, stub=V1):
     """One stub call; its d0."""
     d.poke(FW_PARAMS, struct.pack("<IIII", code, off, src, n))
     if timeout is None:
-        return d.call(FW_CODE)
+        return d.call(stub.at)
     old, d.reply_timeout = d.reply_timeout, timeout
     try:
-        return d.call(FW_CODE)
+        return d.call(stub.at)
     finally:
         d.reply_timeout = old
 
 
-def nor_hash(d, sabs, length=SECTOR):
+def _v2(d, what, code, off=0, src=0, n=0, timeout=None):
+    """A v2 NOR op that answers 0 on success: an error code becomes a WriteError."""
+    d0 = op(d, code, off, src, n, timeout, stub=V2)
+    if d0:
+        raise WriteError(f"{what}: {V2_ERRORS.get(d0, f'd0 {d0:#x}')}")
+
+
+def nor_hash(d, sabs, length=SECTOR, stub=V1):
+    """The unit's hash of `length` bytes of NOR at the absolute offset `sabs` (one bank). v1: the host latches the
+    bank and hashes the window; v2: the stub does both with interrupts masked."""
+    if stub is V2:
+        if sabs + length > NOR_END or sabs % BANK + length > BANK or length % 2:
+            raise WriteError(f"{sabs:#x}+{length:#x}: not within one bank of the NOR")
+        return op(d, OP_NOR_HASH, sabs, n=length, stub=V2)
     d.select_bank(sabs // BANK)
     return op(d, OP_HASH, src=WINDOW + sabs % BANK, n=length)
 
 
-def ram_hash(d, addr, length):
-    return op(d, OP_HASH, src=addr, n=length)
+def ram_hash(d, addr, length, stub=V1):
+    return op(d, OP_HASH, src=addr, n=length, stub=stub)
 
 
-def poke_image(d, addr, data, base=None):
+def poke_image(d, addr, data, base=None, stub=V1):
     """Poke `data` at `addr` (only the chunks that differ from `base`, if given), a bare call every RUN pokes."""
     if not (BUF <= addr and addr + len(data) <= 0x200000) and addr != FW_CODE:
         raise WriteError(f"{addr:#x}+{len(data)}: outside the staging gap; refused")
-    op(d, OP_NOP)
+    if stub is V2 and addr < FW_CODE_V2 + len(FLASHWRITE_V2) and addr + len(data) > FW_CODE_V2:
+        raise WriteError(f"{addr:#x}+{len(data)}: over the v2 stub; refused")
+    op(d, OP_NOP, stub=stub)
     n = 0
     for i in range(0, len(data), MON_MAX_POKE):
         if base is not None and data[i:i + MON_MAX_POKE] == base[i:i + MON_MAX_POKE]:
@@ -109,50 +201,75 @@ def poke_image(d, addr, data, base=None):
         d.poke(addr + i, data[i:i + MON_MAX_POKE])
         n += 1
         if n % RUN == 0:
-            d.call(FW_CODE)
+            d.call(stub.at)
     return n
 
 
-def peek_sector(d, sabs, length=SECTOR):
-    d.select_bank(sabs // BANK)
+def peek_sector(d, sabs, length=SECTOR, stub=V1):
+    """Read a sector back over MIDI. v1 latches the bank from the host and peeks the window; v2 has the stub copy
+    each 32 KB piece into the staging buffer (op 4) and peeks that, so the host never writes the latch."""
     out = bytearray()
+    if stub is V2:
+        for o in range(0, length, STAGE):
+            k = min(STAGE, length - o)
+            _v2(d, f"{sabs + o:#x}: copy", OP_COPY, sabs + o, src=BUF, n=k)
+            for p in range(0, k, 480):
+                out += d.peek(BUF + p, min(480, k - p))
+        return bytes(out)
+    d.select_bank(sabs // BANK)
     for off in range(0, length, 480):
         out += d.peek(WINDOW + sabs % BANK + off, min(480, length - off))
     return bytes(out)
 
 
-def rmw_sector(d, sabs, sect, base, log=print):
+def rmw_sector(d, sabs, sect, base, log=print, stub=V1):
     """Rewrite the 128 KB NOR sector at `sabs` from `base` (what is there now) to `sect`, on the unit: check the
     sector hashes as `base` (else nothing is erased), erase it, then 32 KB at a time stage the new bytes in RAM
     (poking only the chunks that differ from what the buffer already holds), check the RAM hash, program, check the
     flash hash; finally check the whole sector. A stop after the erase leaves the sector part-written: run it again
-    (the caller then reads back what is there as the new base) or rebuild it from the dump."""
+    (the caller then reads back what is there as the new base) or rebuild it from the dump.
+
+    `stub=V2` (UNTESTED ON A UNIT) passes absolute offsets and never writes the latch from the host; its first act on
+    a sector, the hash before the erase, goes through the same latch code as the erase, so a stub that latched the
+    wrong bank would fail that check and erase nothing."""
     if sabs < SOUNDROM_LO or sabs % SECTOR:
         raise WriteError(f"{sabs:#x}: not a sound-ROM sector; refused")
     t0 = time.monotonic()
     within = sabs % BANK
-    if nor_hash(d, sabs) != hash16(base):
-        raise WriteError(f"{sabs:#x}: the sector is not what was expected there. Nothing erased.")
-    d.select_bank(sabs // BANK)
-    op(d, OP_COPY, within, src=BUF, n=STAGE)              # the buffer starts as the sector's first piece
+    h = nor_hash(d, sabs, stub=stub)
+    if h != hash16(base):
+        why = f" (the stub says: {V2_ERRORS[h]})" if stub is V2 and h in V2_ERRORS else ""
+        raise WriteError(f"{sabs:#x}: the sector is not what was expected there. Nothing erased.{why}")
+    if stub is V2:
+        _v2(d, f"{sabs:#x}: copy", OP_COPY, sabs, src=BUF, n=STAGE)
+    else:
+        d.select_bank(sabs // BANK)
+        op(d, OP_COPY, within, src=BUF, n=STAGE)          # the buffer starts as the sector's first piece
     held, n = base[:STAGE], 0
-    d.select_bank(sabs // BANK)
-    op(d, OP_ERASE, within, timeout=10.0)
+    if stub is V2:
+        _v2(d, f"{sabs:#x}: erase (nothing erased if refused)", OP_ERASE, sabs, timeout=10.0)
+    else:
+        d.select_bank(sabs // BANK)
+        op(d, OP_ERASE, within, timeout=10.0)
     for o in range(0, SECTOR, STAGE):
         piece = sect[o:o + STAGE]
         if piece == b"\xff" * STAGE:                       # an erased piece already reads 0xFF
             continue
-        n += poke_image(d, BUF, piece, held)
+        n += poke_image(d, BUF, piece, held, stub=stub)
         held = piece
-        if ram_hash(d, BUF, STAGE) != hash16(piece):
+        if ram_hash(d, BUF, STAGE, stub=stub) != hash16(piece):
             raise WriteError(f"{sabs + o:#x}: the staged piece did not land; the sector is part-written. Run it "
                              f"again.")
-        d.select_bank(sabs // BANK)
-        op(d, OP_PROGRAM_BUF, within + o, src=BUF, n=STAGE, timeout=15.0)
-        if nor_hash(d, sabs + o, STAGE) != hash16(piece):
+        if stub is V2:
+            _v2(d, f"{sabs + o:#x}: program; the sector is part-written. Run it again", OP_PROGRAM_BUF, sabs + o,
+                src=BUF, n=STAGE, timeout=15.0)
+        else:
+            d.select_bank(sabs // BANK)
+            op(d, OP_PROGRAM_BUF, within + o, src=BUF, n=STAGE, timeout=15.0)
+        if nor_hash(d, sabs + o, STAGE, stub=stub) != hash16(piece):
             raise WriteError(f"{sabs + o:#x}: VERIFY FAILED after programming; the sector is part-written. Run it "
                              f"again, or rebuild it from the dump (build-recovery / send-recovery).")
-    if nor_hash(d, sabs) != hash16(sect):
+    if nor_hash(d, sabs, stub=stub) != hash16(sect):
         raise WriteError(f"{sabs:#x}: VERIFY FAILED for the whole sector. Run it again, or rebuild it from the dump "
                          f"(build-recovery / send-recovery).")
     log(f"  {sabs:#09x}: {n} chunk(s) poked, programmed, verified ({time.monotonic() - t0:.0f} s)")
@@ -222,55 +339,95 @@ def known_images(dump_dir, builds) -> dict:
     return out
 
 
-def _base(d, sabs, known):
-    return known.get(nor_hash(d, sabs)) or peek_sector(d, sabs)
+def _base(d, sabs, known, stub=V1):
+    return known.get(nor_hash(d, sabs, stub=stub)) or peek_sector(d, sabs, stub=stub)
 
 
-def install(d, dump_dir, upload_dir, keymaps, log=print, was=()):
+FF_PIECE = hash16(b"\xff" * STAGE)
+
+
+def _explained(d, sabs, h, known, wants, stub):
+    """Whether the unit's sector at `sabs` (hash `h`, not the dump's) is one we can account for: an earlier build's
+    image (`known`), or a run that stopped part-way through writing one of `wants` (each 32 KB piece is then that
+    image's piece or erased). Only the piece check costs anything: 4 hashes on the unit."""
+    if h in known:
+        return True
+    ok = [{hash16(w[o:o + STAGE]) for w in wants} | {FF_PIECE} for o in range(0, SECTOR, STAGE)]
+    return all(nor_hash(d, sabs + o, STAGE, stub=stub) in ok[o // STAGE] for o in range(0, SECTOR, STAGE))
+
+
+def _refuse_foreign(unknown, put_back, verb):
+    if len(unknown) <= put_back:
+        return
+    shown = ", ".join(f"{s:#x}" for s in unknown[:16]) + (" ..." if len(unknown) > 16 else "")
+    raise ForeignDump(
+        f"{len(unknown)} sound-ROM sector(s) differ from the dump and from everything this {verb} knows of: {shown}. "
+        f"Nothing written. If the dump is another unit's or another sound ROM's, putting those sectors 'back' from it "
+        f"would write its bytes into this unit: use this unit's own dump. If an earlier song left them, name its "
+        f"build with --was; if you know they are yours to put back, allow them with --put-back {len(unknown)}.",
+        unknown)
+
+
+def install(d, dump_dir, upload_dir, keymaps, log=print, was=(), stub=V1, put_back=0):
     """Write the bank into the sound ROM. Any sector of the sound ROM that differs from both the dump and this
     plan (an earlier song's) is put back to the dump first, so nothing of it is left playing; `was` names the
-    earlier builds, so their sectors are recognised by hash instead of read back."""
+    earlier builds, so their sectors are recognised by hash instead of read back.
+
+    The foreign-dump guard: before anything is written, every sector that differs from the dump must be
+    explained: this plan's image, an earlier build's (`was`), or a stopped run of either (or of the dump). More than
+    `put_back` unexplained sectors raise `ForeignDump` listing them, and nothing is written.
+
+    `stub`: V1 (default) or V2 (absolute offsets; UNTESTED ON A UNIT)."""
     reader, plan, edits = plan_install(dump_dir, upload_dir, keymaps)
     known = known_images(dump_dir, was)
-    load_writer(d)
+    load_writer(d, stub)
     target = dict(plan)
     t0 = time.monotonic()
     log(f"{sum(e[2].startswith('sample') for e in edits)} samples + {sum(e[2].startswith('keymap') for e in edits)} "
         f"keymaps in {len(plan)} sectors. Checking every sound-ROM sector on the unit ...")
-    stale = []
+    stale, hashes = [], {}
     for sabs in range(SOUNDROM_LO, NOR_END, SECTOR):
-        h = nor_hash(d, sabs)
+        h = hashes[sabs] = nor_hash(d, sabs, stub=stub)
         if h != hash16(reader.read(sabs, SECTOR)) and (sabs not in target or h != hash16(target[sabs])):
             stale.append(sabs)
-    todo = [s for s, img in plan if nor_hash(d, s) != hash16(img)]
+    wants = {s: [reader.read(s, SECTOR)] + ([target[s]] if s in target else []) for s in stale}
+    unknown = [s for s in stale if not _explained(d, s, hashes[s], known, wants[s], stub)]
+    _refuse_foreign(unknown, put_back, "install")
+    todo = [s for s, img in plan if nor_hash(d, s, stub=stub) != hash16(img)]
     log(f"  {len(todo)} sector(s) to write, {len([s for s in stale if s not in target])} of an earlier song to put "
         f"back ({time.monotonic() - t0:.0f} s)")
     for sabs in [s for s in stale if s not in target and s != TOC_SECTOR]:
-        rmw_sector(d, sabs, reader.read(sabs, SECTOR), _base(d, sabs, known), log)
+        rmw_sector(d, sabs, reader.read(sabs, SECTOR), _base(d, sabs, known, stub), log, stub=stub)
     for k, sabs in enumerate(todo, 1):
-        h = nor_hash(d, sabs)
-        base = reader.read(sabs, SECTOR) if h == hash16(reader.read(sabs, SECTOR)) else _base(d, sabs, known)
+        h = nor_hash(d, sabs, stub=stub)
+        base = reader.read(sabs, SECTOR) if h == hash16(reader.read(sabs, SECTOR)) else _base(d, sabs, known, stub)
         log(f"[{k}/{len(todo)}] {sabs:#09x}{'  (sound directory)' if sabs == TOC_SECTOR else ''}")
-        rmw_sector(d, sabs, target[sabs], base, log)
+        rmw_sector(d, sabs, target[sabs], base, log, stub=stub)
     if TOC_SECTOR in stale and TOC_SECTOR not in target:
-        rmw_sector(d, TOC_SECTOR, reader.read(TOC_SECTOR, SECTOR), _base(d, TOC_SECTOR, known), log)
-    d.select_bank(0)
+        rmw_sector(d, TOC_SECTOR, reader.read(TOC_SECTOR, SECTOR), _base(d, TOC_SECTOR, known, stub), log, stub=stub)
+    if stub is V1:
+        d.select_bank(0)
     log(f"done in {time.monotonic() - t0:.0f} s. The unit plays the new samples after a power-cycle.")
 
 
-def factory_rom(d, dump_dir, go=False, log=print, was=()):
+def factory_rom(d, dump_dir, go=False, log=print, was=(), stub=V1, put_back=0):
     """Every sound-ROM sector that differs from the dump is put back to it (`was`: as in `install`; otherwise read
-    back first). `go=False`: report only."""
+    back first). `go=False`: report only. With `go`, more than `put_back` sectors that neither an earlier build
+    (`was`) nor a stopped run explains raise `ForeignDump` before anything is written (see `install`)."""
     reader = DumpReader(dump_dir)
     known = known_images(dump_dir, was)
-    load_writer(d)
+    load_writer(d, stub)
     t0 = time.monotonic()
-    bad = [s for s in range(SOUNDROM_LO, NOR_END, SECTOR) if nor_hash(d, s) != hash16(reader.read(s, SECTOR))]
+    hashes = {s: nor_hash(d, s, stub=stub) for s in range(SOUNDROM_LO, NOR_END, SECTOR)}
+    bad = [s for s, h in hashes.items() if h != hash16(reader.read(s, SECTOR))]
     log(f"{len(bad)} sound-ROM sector(s) differ from the dump ({time.monotonic() - t0:.0f} s)")
     if go:
+        unknown = [s for s in bad if not _explained(d, s, hashes[s], known, [reader.read(s, SECTOR)], stub)]
+        _refuse_foreign(unknown, put_back, "factory-rom")
         for s in [x for x in bad if x != TOC_SECTOR] + [x for x in bad if x == TOC_SECTOR]:
-            rmw_sector(d, s, reader.read(s, SECTOR), _base(d, s, known), log)
-    d.select_bank(0)
+            rmw_sector(d, s, reader.read(s, SECTOR), _base(d, s, known, stub), log, stub=stub)
+    if stub is V1:
+        d.select_bank(0)
     return bad
 
 

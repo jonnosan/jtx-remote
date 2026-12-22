@@ -152,6 +152,12 @@ class SoundRom:
             out.append(Sound(index=i, name=name, sample_ids=ids))
         return out
 
+    def keymaps(self) -> dict[str, int]:
+        """sound name -> the absolute flash address of its keymap (the 0x124-byte MSAMPTBL descriptor: 16 zones of
+        18 bytes, then the sound's own bytes; byte 290 is 0 for a fixed-pitch sound)."""
+        base = self._table_base(MULTISAMPLES)
+        return {name: base + 4 + off + i * REC for i, off, _, name in self._records(MULTISAMPLES)}
+
     def kits(self) -> dict[str, list[str]]:
         """program (kit / bass) name -> the sound names on its pads. Keyed `drum:Ambient`, `bass:ElecBas1`, …."""
         out: dict[str, list[str]] = {}

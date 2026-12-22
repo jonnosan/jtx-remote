@@ -187,15 +187,35 @@ jtx-remote --port "MIDI" sr18 play        # song mode, from the top, on the unit
 jtx-remote --port "MIDI" sr18 stop
 ```
 
+A Drum Set from your own samples, no song needed: up to 24 16-bit WAVs onto the pads (1-12 DRUMS, 13-24 PERC),
+each overwriting a factory sample and played through a factory sound whose keymap is re-pointed at it:
+
+```sh
+jtx-remote sr18 bank build MY_WAVS/ --dump MY_SR18_DUMP/ --out MY_BANK/ --kit 0 --name MYKIT   # offline: the plan
+jtx-remote --port "MIDI" sr18 install MY_BANK/ --dump MY_SR18_DUMP/ --go
+jtx-remote --port "MIDI" sr18 restore MY_BANK/restore.syx --go      # replaces every user pattern, song, Drum Set
+```
+
+`bank.txt` lists the slots, the 128 KB sectors to write and every factory sound and kit that changes;
+`bank.json` is the same plan as data (`jtxremote.devices.sr18_bank`).
+
 `demo_kit = true` under `[play]` in the song file adds user pattern 99, an empty bar whose Drum Set has the 12
 most-played vocals on its PERC pads and the 12 most-played other hits on its DRUM pads, to play by hand.
 
 `install` and `factory-rom` refuse to run without a sound-ROM dump of all 32 banks that passes its `SHA256SUMS`.
 
 Without `--go`, `install` and `restore` only check their files and print the plan. `install` puts back to the dump
-any sector an earlier song left (`--was` that song's build folder spares reading those back first), and
+any sector an earlier song left (name that song's build folder with `--was`), and
 `sr18 factory-rom --dump MY_SR18_DUMP/ --go` puts the whole sound ROM back. Each sector is checked on the unit by
-hash before it is erased and after it is written. The way back to stock firmware is `firmware-send` with
+hash before it is erased and after it is written. Both first check that every sector that differs from the dump is
+accounted for (this build, a `--was` build, or a stopped run); otherwise the dump may be another unit's, so they stop
+and list the sectors (`--put-back N` accepts N of them).
+
+The flash writer: `install` and `factory-rom` use the RAM stub that has written every sector so far, which takes
+offsets in the flash bank the host latched; playing a sample re-latches the bank, so keep the sequencer stopped
+and other MIDI sources unplugged while it runs. `--stub v2` uses a newer stub that takes absolute offsets, latches
+the bank itself with interrupts masked, and refuses anything below the sound ROM. **v2 is untested on a unit**
+(proved only in an instruction-level simulator), so it is used only when asked for. The way back to stock firmware is `firmware-send` with
 Alesis' own `ld32-app-1.02.syx`.
 
 Everything song-specific is in the song file (`songs/*.toml`): the source, its licence and credit, and any

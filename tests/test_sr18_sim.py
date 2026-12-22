@@ -393,3 +393,93 @@ def test_dump_rom_resume_checks_the_part_and_reloads_the_stub(tmp_path, monkeypa
     assert (tmp_path / "bank_00.bin").read_bytes() == nor[:2 * W.SECTOR]
     assert sum("reading it again" in x for x in said) == 1
     assert not sim.violations
+
+
+# ---- the v2 stub (absolute offsets; UNTESTED ON A UNIT: these check the host against the stub's own semantics) --
+class Noisy:
+    """A port where someone plays a pad after every host message: each Note On re-latches the bank (note_bank)."""
+
+    def __init__(self, sim):
+        self.sim = sim
+
+    def send(self, msg):
+        self.sim.send(msg)
+        self.sim.send(bytes([0x99, 36, 100]))
+
+    def recv(self, timeout=0):
+        return self.sim.recv(timeout)
+
+
+def test_v2_answers_its_version_and_v1_does_not():
+    d, sim = unit()
+    W.load_writer(d, W.V2)
+    assert W.op(d, W.OP_VERSION, stub=W.V2) == W.V2_SIG
+    W.load_writer(d)
+    assert W.op(d, W.OP_VERSION) == 0                                  # v1: its unknown-op no-op
+
+
+def test_v2_a_note_cannot_move_the_erase():
+    """The bank-latch hazard test above, with v2: the erase lands at the absolute offset whatever the note latched."""
+    nor = bytearray(_build_rom() + b"\xff" * (W.BANK - 0xC0000))
+    nor += bytes(range(256)) * (W.BANK // 256)
+    d, sim = unit(bytes(nor), note_bank=1)
+    W.load_writer(d, W.V2)
+    sim.send(bytes([0x99, 36, 100]))
+    assert W.op(d, W.OP_ERASE, 0xA0000, stub=W.V2) == 0
+    assert sim.nor[0xA0000:0xC0000] == b"\xff" * W.SECTOR
+    assert sim.nor[W.BANK:2 * W.BANK] == nor[W.BANK:] and sim.bank == sim.shadow_bank
+
+
+def test_v2_refuses_below_the_sound_rom_past_32mb_and_across_banks():
+    nor = bytes((i * 11) & 0xFF for i in range(2 * W.BANK))
+    d, sim = unit(nor)
+    W.load_writer(d, W.V2)
+    for code, off, n, want in [(W.OP_ERASE, 0x0, 0, W.E_RANGE), (W.OP_ERASE, 0x60000, 0, W.E_RANGE),
+                               (W.OP_ERASE, 0x2000000, 0, W.E_RANGE), (W.OP_ERASE, 0x80010, 0, W.E_ALIGN),
+                               (W.OP_PROGRAM_BUF, 0x7FFE0, 64, W.E_RANGE), (W.OP_PROGRAM_BUF, 0xFFFE0, 64, W.E_RANGE),
+                               (W.OP_PROGRAM_BUF, 0x80010, 32, W.E_ALIGN), (W.OP_COPY, 0x0, 32, W.E_RANGE),
+                               (W.OP_NOR_HASH, 0x1FFFFFE, 4, W.E_RANGE), (1, 0x80000, 16, W.E_OP)]:
+        assert W.op(d, code, off, src=W.BUF, n=n, stub=W.V2) == want, (code, hex(off))
+    assert bytes(sim.nor[:len(nor)]) == nor
+    assert W.op(d, W.OP_NOR_HASH, 0x0, n=64, stub=W.V2) == W.hash16(nor[:64])     # reading bank 0 is allowed
+    with pytest.raises(W.WriteError, match="refused"):
+        W._v2(d, "erase", W.OP_ERASE, 0x40000)
+    sim.dma_stuck = True
+    with pytest.raises(W.WriteError, match="DMA"):
+        W.rmw_sector(d, 0x80000, bytes(W.SECTOR), nor[0x80000:0xA0000], **QUIET, stub=W.V2)
+    assert bytes(sim.nor[:len(nor)]) == nor
+
+
+def test_v2_rmw_sector_under_notes_never_latches_from_the_host(tmp_path):
+    """A sector in bank 1, a note after every host message (each re-latching bank 0): v2 writes exactly the target,
+    and the host's frames never touch the latch."""
+    nor = bytes((i * 13 + (i >> 9)) & 0xFF for i in range(2 * W.BANK))
+    sim = M.SimSR18(nor=nor, note_bank=0, record=True)
+    d = S.SR18(Noisy(sim), reply_timeout=0.2)
+    W.load_writer(d, W.V2)
+    s = W.BANK + 0x40000
+    sect = bytearray(nor[s:s + W.SECTOR])
+    sect[0x9000:0x9400] = bytes(range(256)) * 4
+    W.rmw_sector(d, s, bytes(sect), W.peek_sector(d, s, stub=W.V2), **QUIET, stub=W.V2)
+    assert bytes(sim.nor[s:s + W.SECTOR]) == bytes(sect)
+    assert bytes(sim.nor[:s]) == nor[:s] and bytes(sim.nor[s + W.SECTOR:2 * W.BANK]) == nor[s + W.SECTOR:]
+    assert "latch" not in _kinds([(w, m) for w, m in sim.transcript if m[0] == 0xF0])
+    allowed = [(0x1F35B8, 0x200000), (W.FW_PARAMS, W.FW_PARAMS + 16)]
+    assert all(any(lo <= a and a + n <= hi for lo, hi in allowed) for a, n in sim.poked)
+    assert not sim.violations
+
+
+def test_v2_install_then_factory_rom_reading_back(tmp_path, small_nor, monkeypatch):
+    rom = _build_rom()
+    dump = _dump_dir(tmp_path, rom)
+    d, sim = unit(rom, note_bank=7)
+    monkeypatch.setattr(W, "time", sim.clock)
+    up, km, blob = _build(tmp_path, "a", "bbbb0002", bytes(range(255, 127, -1)))
+    W.install(d, dump, up, km, **QUIET, stub=W.V2)
+    want = bytearray(rom)
+    want[S1:S1 + len(blob)] = blob
+    assert bytes(sim.nor[:len(rom)]) == bytes(want)
+    with pytest.raises(W.ForeignDump):                                  # not named with --was: not explained
+        W.factory_rom(d, dump, go=True, **QUIET, stub=W.V2)
+    assert W.factory_rom(d, dump, go=True, **QUIET, stub=W.V2, put_back=1) == [0xA0000]   # read back, put back
+    assert bytes(sim.nor[:len(rom)]) == rom and not sim.violations

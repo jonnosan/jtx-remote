@@ -16,11 +16,19 @@ wedges (`strict=False`: no more replies until `power_cycle()`):
 - a poke into 0x200210-0x20023F (live app code; measured) wedges it;
 - key code 9 (RECORD SETUP) posted through the stub freezes it;
 - the stub called before it is loaded crashes it;
-- an erase or program below the sound ROM (0x80000: boot loader, app, directory start) is refused here as a host
-  error, though the stub on the unit would do it (see `rmw_sector`; a stub taking absolute offsets is planned).
+- an erase or program below the sound ROM (0x80000: boot loader, app, directory start) through the v1 stub is
+  refused here as a host error, though the v1 stub on the unit would do it (see `rmw_sector`).
 
-The bank latch is honoured as on the unit: the stub's NOR ops take a bank-relative offset, applied to whichever bank
-is latched when the call runs, and a Note On re-latches the bank (`note_bank`), as playing a sample does.
+The bank latch is honoured as on the unit: the v1 stub's NOR ops take a bank-relative offset, applied to whichever
+bank is latched when the call runs, and a Note On re-latches the bank (`note_bank`), as playing a sample does.
+
+Both stubs run: v1 (`FLASHWRITE`, called at FW_CODE) as above, and v2 (`FLASHWRITE_V2`, called at FW_CODE_V2;
+UNTESTED ON A UNIT, so what the sim does is what the stub's source and its instruction-level simulation say, not
+what a unit was seen to do): NOR offsets are absolute, the stub latches the bank itself and leaves the latch at
+`shadow_bank` (the bank the app's mapper believes is latched), a note cannot move its ops, and it answers with its
+own error codes: an erase, program or copy below 0x80000, past 32 MB or across a bank is refused (E_RANGE) and a
+misaligned one too (E_ALIGN), touching nothing; v1's ops 1 and 2 give E_OP; `dma_stuck` makes a NOR op give
+E_BUSY (the sample DMA never stopped) with nothing touched.
 
 `os="1.02"` is a stock unit: it ignores the monitor command and answers nothing. `os="auto"` decides at each power
 on from the version string in the app image (NOR 0x62AF4: "V2.07" answers, anything else is silent), so a sim
@@ -102,6 +110,8 @@ class SimSR18:
         self.poked: list[tuple[int, int]] = []
         self.garbles: list[int] = []               # NOR offsets whose next peek reply is garbled (once each)
         self._factory = {"drums": 10, "perc": 10, "bass": 1}
+        self.shadow_bank = 0                       # the latch the app's own mapper believes in (v2 puts it back)
+        self.dma_stuck = False                     # v2: MDMA0 never stops, so its NOR ops answer E_BUSY
         self._stored: dict[str, int] = {}          # the Setup as save_setup wrote it
         self.power_cycle()
 
@@ -250,7 +260,7 @@ class SimSR18:
             return self._break(f"poke {a:#x}: the core MMRs halt the unit", wedge=True)
         if a < WEDGE_POKES[1] and a + len(data) > WEDGE_POKES[0]:
             return self._break(f"poke {a:#x}: live app code at {WEDGE_POKES[0]:#x}; the monitor stops", wedge=True)
-        in_stub = W.FW_CODE <= a and a + len(data) <= W.FW_CODE + len(W.FLASHWRITE)
+        in_stub = any(st.at <= a and a + len(data) <= st.at + len(st.code) for st in (W.V1, W.V2))
         if not in_stub and a != S.FLASH_BANK_LATCH:
             self.pokes_since_call += 1
             if self.pokes_since_call > self.run_max:            # recorded; the unit stores it and answers
@@ -268,14 +278,48 @@ class SimSR18:
         if target == S.SAVE_SETUP:
             self._stored = {name: self.ram[S.channel_addr(name)] for name in S.LAYERS}
             return 0
-        if target != W.FW_CODE:
+        stub = {W.FW_CODE: W.V1, W.FW_CODE_V2: W.V2}.get(target)
+        if stub is None:
             return self.calls.get(target, 0)
-        if bytes(self.ram[W.FW_CODE:W.FW_CODE + len(W.FLASHWRITE)]) != W.FLASHWRITE:
+        if bytes(self.ram[stub.at:stub.at + len(stub.code)]) != stub.code:
             self._break("called the stub before it was loaded: the unit crashes", wedge=True)
             return None
         code, off, src, n = struct.unpack("<IIII", self.ram[W.FW_PARAMS:W.FW_PARAMS + 16])
         self.clock.advance(self.op_seconds.get(code, 0.0))
-        return self._stub(code, off, src, n)
+        return self._stub(code, off, src, n) if stub is W.V1 else self._stub_v2(code, off, src, n)
+
+    def _stub_v2(self, code: int, off: int, src: int, n: int):
+        """One FLASHWRITE_V2 op, as its source runs it: absolute NOR offsets, its own latch (left at the app's
+        shadow), refusals before anything is touched."""
+        if code == W.OP_VERSION:
+            return W.V2_SIG
+        if code in (1, 2):
+            return W.E_OP
+        if code not in (W.OP_ERASE, W.OP_PROGRAM_BUF, W.OP_COPY, W.OP_NOR_HASH):
+            return self._stub(code, off, src, n) if code in (W.OP_HASH, W.OP_SF_WRITE, W.OP_SF_READ, W.OP_CALL) else 0
+        if code == W.OP_ERASE:
+            n = W.SECTOR
+        if (code == W.OP_ERASE and off % W.SECTOR) or (code == W.OP_PROGRAM_BUF and (off | n) % 32) or \
+                (code in (W.OP_COPY, W.OP_NOR_HASH) and n % 2):
+            return W.E_ALIGN
+        floor = 0 if code == W.OP_NOR_HASH else W.SOUNDROM_LO
+        if off < floor or off + n > NOR_BYTES or off % W.BANK + n > W.BANK:
+            return W.E_RANGE
+        if self.dma_stuck:
+            return W.E_BUSY
+        self.bank = off // W.BANK                       # latched by the stub, interrupts masked: no note moves it
+        try:
+            if code == W.OP_ERASE:
+                self.nor[off:off + W.SECTOR] = b"\xff" * W.SECTOR
+            elif code == W.OP_PROGRAM_BUF:
+                self.nor[off:off + n] = bytes(x & y for x, y in zip(self.nor[off:off + n], self._read(src, n)))
+            elif code == W.OP_COPY:
+                self._write_ram(src, bytes(self.nor[off:off + n]))
+            else:
+                return W.hash16(bytes(self.nor[off:off + n]))
+            return 0
+        finally:
+            self.bank = self.shadow_bank
 
     def _stub(self, code: int, off: int, src: int, n: int):
         """One FLASHWRITE op, as the stub runs it (NOR offsets relative to the latched bank)."""

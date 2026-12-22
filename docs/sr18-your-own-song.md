@@ -130,7 +130,10 @@ measurement is off (tempo, downbeat), pin it in the song file under `[grid]` and
 
 ## 7. Write it to the unit
 
-Stop the SR-18's sequencer and don't play it while this runs.
+Stop the SR-18's sequencer, don't play it while this runs, and unplug any other MIDI source from its MIDI IN:
+playing a sample moves the flash bank the writer is using, and a note at the wrong moment could send an erase to
+the wrong place. (`--stub v2` is a writer that sets the bank itself, so a note can't move it; it is new and
+**not yet tried on a unit**, so it is off unless you ask for it.)
 
 ```sh
 # the plan only (nothing sent):
@@ -147,6 +150,11 @@ switch the unit off and on, so it loads both.
 Each sound-ROM sector is checked on the unit before it is erased and again after it is written. If `install` stops
 part-way (a cable knocked, the computer asleep), run the same command again: it checks every sector and carries on.
 
+Before it writes anything, `install` checks that every sound-ROM sector that differs from your dump is accounted
+for: this song's, an earlier song's you name with `--was`, or one a stopped run left half-written. If more differ,
+the dump is probably another unit's or another sound ROM's, and "putting back" sectors from it would write its
+bytes into your unit: it stops and lists them, and writes nothing.
+
 ## 8. Play it
 
 ```sh
@@ -162,15 +170,20 @@ firmware).
 
 ## Another song later
 
-Build it the same way and run `install` again: any sector the earlier song changed that the new one doesn't is put
-back to the factory dump first, so nothing of the old song is left playing inside factory sounds. Naming the
-earlier build with `--was work/old-song/build_full` saves reading those sectors back over MIDI first.
+Build it the same way and run `install` again, naming the earlier build with `--was work/old-song/build_full`: any
+sector the earlier song changed that the new one doesn't is put back to the factory dump first, so nothing of the
+old song is left playing inside factory sounds. Without `--was`, those sectors are ones `install` can't account
+for, so it stops and lists them; `--put-back N` lets it put back that many anyway (each read back over MIDI first).
 
 ## Back to stock
 
 ```sh
-jtx-remote --port "MIDI" sr18 factory-rom --dump my-sr18-dump/ --go     # the sound ROM back to factory
+jtx-remote --port "MIDI" sr18 factory-rom --dump my-sr18-dump/ --was work/my-song/build_full --go
 ```
+
+`factory-rom` puts every sector that differs from the dump back to it. As `install` does, it first checks those
+sectors are ones it can account for (`--was` each build you installed); without `--was` it lists them and stops,
+and `--put-back N` accepts that many.
 
 Then hold REC at power-on for `Download Ready` and send Alesis' own file:
 
@@ -187,6 +200,7 @@ For factory user data as well, switch on holding **SAVE/COPY + ERASE** (the SR-1
 | W1 | `firmware-send` stops, or the unit shows `download csum!` | `Download Ready` again (hold REC at power-on) and resend. The boot loader is never written, so this always works |
 | W2 | `ping` says "no answer" | check both MIDI cables and the port name; the unit must be on V2.07 (SYSTEM SETUP version page) |
 | W3 | `install` stops part-way | run it again; it carries on |
+| W3a | `install` or `factory-rom` says sectors differ that it can't account for | name every build you installed with `--was`; if the list is long (most of the 252 sectors), the dump isn't this unit's: use this unit's own |
 | W3b | `install` says the safety copy isn't finished | `dump-rom` was stopped before all 32 banks were in: run the same `dump-rom` command again and it carries on; `install` accepts the folder once it has written `SHA256SUMS` |
 | W4 | the unit shows an error and stops at power-on after a sound-ROM write | `install` prints each sector's address as it writes it: `jtx-remote sr18 build-recovery my-sr18-dump/ ADDRESS recover.syx` rebuilds the 128 KB sector at that address from your dump; send it in `Download Ready` with `jtx-remote --port "MIDI" sr18 send-recovery recover.syx` |
 | W5 | the unit freezes (buttons dead) | switch it off and on |
