@@ -11,8 +11,9 @@ Wired in through `SR18.cli_verbs()`; the decoding is `sr18_soundrom.SoundRom`, d
 
 `build-recovery` / `send-recovery` rebuild one 128 KB sound-ROM sector from a dump, over the boot loader's
 download mode — the way back from a sound-ROM sector write that left a sector half-written (the unit then asserts
-at boot). The format and the loader's behaviour are in `sr18_download`. Build is offline and dump-checksum-gated;
-send streams the `.syx` to a unit held in "Download Ready" (hold REC at power-on).
+at boot). The format and the loader's behaviour are in `sr18_download`. Build is offline and needs the complete,
+checked safety copy (`_safety_copy`, as install does); send checks the file is one whole sound-ROM sector, then
+streams it to a unit held in "Download Ready" (hold REC at power-on).
 """
 from __future__ import annotations
 
@@ -145,7 +146,7 @@ def _safety_copy(dump_dir, verb, out):
     """Refuse `verb` unless `dump_dir` is a complete copy of the factory sound ROM that passes its SHA256SUMS:
     that copy is the only way back."""
     need = (f"refusing: {verb} needs a safety copy of the factory sound ROM first. It is the only way back.\n"
-            f"Make one with:  jtx-remote --port NAME sr18 dump-rom DIR   (about 6 hours), then pass --dump DIR.")
+            f"Make one with:  jtx-remote --port NAME sr18 dump-rom DIR   (about 6 hours), then give {verb} that DIR.")
     if not dump_dir:
         raise SystemExit(need)
     from . import sr18_download as D
@@ -172,19 +173,21 @@ def _safety_copy(dump_dir, verb, out):
 
 def build_recovery(dev, rest, out):
     """Offline: build a boot-loader download `.syx` that rewrites the 128 KB sector containing FLASH_ADDR from a
-    dump. Refuses if the dump fails its SHA256SUMS. Touches no device (dev is unused)."""
+    dump. The dump must pass the same safety-copy gate as install / factory-rom (all 32 banks, SHA256SUMS present
+    and every bank checked): a recovery writes the unit's NOR from it, so the dump has to be known good and whole.
+    Refuses a sector below the sound ROM. Touches no device (dev is unused)."""
     pos, _, _ = _parse(rest, valopts=())
     if len(pos) < 3:
         raise SystemExit("usage: sr18 build-recovery DUMP_DIR FLASH_ADDR OUT.syx")
     dump_dir, addr_s, outpath = pos[0], pos[1], pos[2]
     from . import sr18_download as D
     from .sr18_soundrom import DumpReader
-    ok, note = D.verify_sha256sums(dump_dir)
-    out(note)
-    if not ok:
-        raise SystemExit(f"refusing to build from a dump that fails its checksums: {note}")
+    _safety_copy(dump_dir, "build-recovery", out)
     base = D.sector_base_of(int(addr_s, 0))
-    syx = D.build_sector_download(DumpReader(dump_dir).read, base)
+    try:
+        syx = D.build_sector_download(DumpReader(dump_dir).read, base)
+    except ValueError as e:
+        raise SystemExit(f"refusing: {e}")
     pathlib.Path(outpath).write_bytes(syx)
     nblocks = len(D.split_messages(syx))
     out(f"{outpath}: {len(syx)} bytes, {nblocks} blocks — rewrites sector {base:#x}..{base + 0x20000:#x}.\n"
@@ -194,13 +197,18 @@ def build_recovery(dev, rest, out):
 
 
 def send_recovery(dev, rest, out):
-    """Stream a recovery `.syx` to a unit held in Download Ready, paced to the MIDI line. One-way: the loader
+    """Stream a recovery `.syx` to a unit held in Download Ready, paced to the MIDI line. Only a file that
+    `check_sector_download` accepts (one whole sound-ROM sector of standard blocks) is sent. One-way: the loader
     hangs on any bad block, so a glitch just stops it part-way (safe to power-cycle and resend)."""
     pos, _, _ = _parse(rest, valopts=())
     if not pos:
         raise SystemExit("usage: jtx-remote --port NAME sr18 send-recovery RECOVERY.syx  (unit in Download Ready)")
     from . import sr18_download as D
     syx = pathlib.Path(pos[0]).read_bytes()
+    try:
+        D.check_sector_download(syx)
+    except ValueError as e:
+        raise SystemExit(f"refused: {pos[0]} is not a recovery file build-recovery makes: {e}")
     n = D.stream_download(dev.port, syx, progress=lambda k, t: out(f"  {k}/{t} blocks sent"))
     out(f"sent {n} blocks. On the unit the kB counter should climb to the sector end with no 'download csum!'.\n"
         f"Then power-cycle normally. If it shows 'download csum!', re-enter Download Ready and resend.")
@@ -233,29 +241,28 @@ def firmware_send(dev, rest, out):
 
     from . import sr18_firmware as FW
     syx = pathlib.Path(pos[0]).read_bytes()
-    sha = hashlib.sha256(syx).hexdigest()
-    what = {FW.STOCK_SHA256: "stock 1.02", FW.V207_SHA256: "V2.07"}.get(sha)
+    what = FW.identify(syx)
     if what is None:
+        sha = hashlib.sha256(syx).hexdigest()
         raise SystemExit(f"refused: {pos[0]} is neither stock 1.02 nor V2.07 (SHA-256 {sha[:16]}...)")
     out(f"sending {what} ({len(FW.D.split_messages(syx))} messages) — do not touch the unit or the cable")
     n = FW.stream_update(dev.port, syx, progress=lambda k, t: out(f"  {k}/{t}"))
     out(f"sent {n} messages. The unit writes as it receives; when its display settles, power-cycle it.")
 
 
-def _unit(dev, out, warmup=60.0):
-    """The driver after a ping that answers (a just-opened network MIDI session can take ~30 s to pass data)."""
-    import time
+def _unit(dev, out, warmup=None):
+    """The driver after a ping that answers (`sr18_writer.wait_for_monitor`; a just-opened network MIDI session
+    can take ~30 s to pass data)."""
+    from . import sr18_writer as W
     if dev.port is None:
         raise SystemExit("--go needs a MIDI port: jtx-remote --port NAME sr18 ...")
     dev.reply_timeout = 2.0
-    end = time.monotonic() + warmup
-    while (state := dev.ping_state())[0] != "ok":
-        if time.monotonic() > end:
-            if state[0] == "error":
-                raise SystemExit(f"the V2.07 monitor answers the ping with an error (op {state[1]}): power-cycle "
-                                 f"the unit and try again")
-            raise SystemExit("no answer from the V2.07 monitor (is the unit on V2.07, and on this port?)")
-        time.sleep(3)
+    state = W.wait_for_monitor(dev, W.MONITOR_WARMUP if warmup is None else warmup)
+    if state[0] == "error":
+        raise SystemExit(f"the V2.07 monitor answers the ping with an error (op {state[1]}): power-cycle "
+                         f"the unit and try again")
+    if state[0] != "ok":
+        raise SystemExit("no answer from the V2.07 monitor (is the unit on V2.07, and on this port?)")
     return dev
 
 

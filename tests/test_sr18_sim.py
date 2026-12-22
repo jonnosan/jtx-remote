@@ -252,6 +252,11 @@ def _stream(port, syx, monkeypatch, clock):
     return D.stream_download(port, syx)
 
 
+def _flash(port, syx, monkeypatch, clock):
+    monkeypatch.setattr(time, "sleep", clock.sleep)
+    return F.stream_update(port, syx)
+
+
 def test_recovery_download_rewrites_a_sector(tmp_path, monkeypatch):
     rom = _build_rom()
     broken = bytearray(rom)
@@ -287,11 +292,11 @@ def test_a_firmware_update_through_the_loader_brings_up_the_monitor(monkeypatch)
     d = S.SR18(sim, reply_timeout=0.2)
     assert d.ping_state(timeout=0.05) == ("silent", None)
     sim.power_cycle(hold="REC")
-    _stream(sim, stock, monkeypatch, sim.clock)
+    _flash(sim, stock, monkeypatch, sim.clock)
     sim.power_cycle()
     assert d.ping_state(timeout=0.05) == ("silent", None)          # stock: still no monitor
     sim.power_cycle(hold="REC")
-    _stream(sim, ours, monkeypatch, sim.clock)
+    _flash(sim, ours, monkeypatch, sim.clock)
     sim.power_cycle()
     assert d.ping_state()[0] == "ok"
     assert bytes(sim.nor[M.VERSION_AT:M.VERSION_AT + 5]) == b"V2.07" and not sim.violations

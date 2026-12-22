@@ -329,6 +329,7 @@ def test_cli_catalogue_samples_and_sounds():
 
 # ---- recovery: boot-loader download builder (sr18_download) ---------------------------------------------------
 from jtxremote.devices import sr18_download as DL  # noqa: E402
+from jtxremote.devices import sr18_firmware as F  # noqa: E402
 
 
 def _known_sector():
@@ -404,18 +405,32 @@ def test_verify_sha256sums(tmp_path):
     assert not ok and "mismatch" in note
 
 
-def test_cli_build_recovery_against_a_minimal_dump(tmp_path):
-    sect = _known_sector()
+def _full_dump(d, sect=None, at=0x480000, sums=True):
+    """A complete 32-bank dump in `d` (1 MB of 0xFF a bank) with `sect` at NOR `at`, and its SHA256SUMS."""
     import hashlib
-    bank4 = bytearray(b"\xff" * SR.BANK_BYTES)
-    bank4[0x80000:0x80000 + SR.SECTOR] = sect            # sector 0x480000 = bank 4 @ +0x80000
-    (tmp_path / "bank_04.bin").write_bytes(bytes(bank4))
-    h = hashlib.sha256(bytes(bank4)).hexdigest()
-    (tmp_path / "SHA256SUMS").write_text(f"{h}  bank_04.bin\n")
+    blank = b"\xff" * SR.BANK_BYTES
+    lines = []
+    for b in range(32):
+        data = bytearray(blank)
+        if sect is not None and b == at // SR.BANK_BYTES:
+            o = at % SR.BANK_BYTES
+            data[o:o + len(sect)] = sect
+        (d / f"bank_{b:02d}.bin").write_bytes(bytes(data))
+        lines.append(f"{hashlib.sha256(bytes(data)).hexdigest()}  bank_{b:02d}.bin\n")
+    if sums:
+        (d / "SHA256SUMS").write_text("".join(lines))
+    return d
+
+
+def test_cli_build_recovery_against_a_full_checked_dump(tmp_path):
+    sect = _known_sector()
+    _full_dump(tmp_path, sect)                        # sector 0x480000 = bank 4 @ +0x80000
     out_lines = []
     syx_path = tmp_path / "recovery.syx"
     rc = cli.main(["sr18", "build-recovery", str(tmp_path), "0x486818", str(syx_path)], out=out_lines.append)
     assert rc == 0 and syx_path.exists()
+    assert "32 file(s) verified" in "\n".join(out_lines)
+    assert DL.check_sector_download(syx_path.read_bytes()) == 0x480000
     # the .syx decodes back to the sector
     recon = bytearray(b"\xff" * SR.SECTOR)
     for m in DL.split_messages(syx_path.read_bytes()):
@@ -424,11 +439,137 @@ def test_cli_build_recovery_against_a_minimal_dump(tmp_path):
     assert bytes(recon) == sect
 
 
+def _refused_build(dump_dir, addr="0x480000"):
+    with pytest.raises(SystemExit) as e:
+        cli.main(["sr18", "build-recovery", str(dump_dir), addr, str(dump_dir / "x.syx")], out=lambda *_: None)
+    assert not (dump_dir / "x.syx").exists()
+    return str(e.value)
+
+
 def test_cli_build_recovery_refuses_a_corrupt_dump(tmp_path):
+    import hashlib
     (tmp_path / "bank_04.bin").write_bytes(b"\x00" * SR.BANK_BYTES)
+    (tmp_path / "SHA256SUMS").write_text(hashlib.sha256(b"\x00" * SR.BANK_BYTES).hexdigest() + "  bank_04.bin\n")
+    assert "does not cover 31 of the 32 banks" in _refused_build(tmp_path)    # a hand-made partial SHA256SUMS
     (tmp_path / "SHA256SUMS").write_text("deadbeef" * 8 + "  bank_04.bin\n")
-    with pytest.raises(SystemExit):
-        cli.main(["sr18", "build-recovery", str(tmp_path), "0x480000", str(tmp_path / "x.syx")], out=lambda *_: None)
+    assert "fails its checksums" in _refused_build(tmp_path)
+    _full_dump(tmp_path)
+    (tmp_path / "bank_04.bin").write_bytes(b"\x00" * SR.BANK_BYTES)
+    assert "fails its checksums" in _refused_build(tmp_path)
+
+
+def test_cli_build_recovery_needs_the_safety_copy_gate(tmp_path):
+    """U2: no SHA256SUMS used to pass (verify_sha256sums says True when it is absent). Now the gate is
+    `_safety_copy`: a lone bank, a dump with no SHA256SUMS, or one still running is refused."""
+    (tmp_path / "bank_04.bin").write_bytes(b"\xff" * SR.BANK_BYTES)           # just the bank needed, no sums
+    assert "isn't finished (1 of 32 banks)" in _refused_build(tmp_path)
+    _full_dump(tmp_path, sums=False)                                          # all 32, never checked
+    assert "isn't finished (32 of 32 banks)" in _refused_build(tmp_path)
+    assert "needs a safety copy" in _refused_build(tmp_path / "missing")
+
+
+def test_build_recovery_refuses_the_boot_loader_and_app_sectors(tmp_path):
+    _full_dump(tmp_path)
+    for addr in ("0x0", "0x20000", "0x7ffff"):
+        assert "below the sound ROM" in _refused_build(tmp_path, addr)
+    with pytest.raises(ValueError):
+        DL.build_sector_download(lambda off, n: b"\x00" * n, 0x60000)
+
+
+def test_check_sector_download_refuses_what_build_recovery_would_not_make():
+    sect = _known_sector()
+    base = 0x480000
+    syx = DL.build_sector_download(lambda off, n: sect[off - base:off - base + n], base)
+    assert DL.check_sector_download(syx) == base
+    msgs = DL.split_messages(syx)
+
+    def bad(s):
+        with pytest.raises(ValueError):
+            DL.check_sector_download(s)
+
+    bad(b"".join(msgs[:-1]))                                   # the tail not covered
+    bad(b"".join(msgs[1:]))                                    # no erasing first block at the base
+    bad(b"".join(msgs[:3]) + DL._encode_block(base + SR.SECTOR, sect[:DL.BLOCK]) + b"".join(msgs[3:]))  # next sector
+    flipped = bytearray(msgs[5])
+    flipped[30] ^= 1
+    bad(b"".join(msgs[:5]) + bytes(flipped) + b"".join(msgs[6:]))                # checksum
+    low = DL._encode_block(0x60000, sect[:DL.BLOCK])
+    bad(low + b"".join(msgs[1:]))                                                 # the app's sectors
+    fw = b"".join(DL._encode_block(0x20000 + k, sect[k:k + DL.BLOCK]) for k in range(0, 50 * DL.BLOCK, DL.BLOCK))
+    bad(fw)                                                                       # a firmware update
+
+
+def test_cli_send_recovery_refuses_a_file_that_is_not_a_recovery(tmp_path):
+    f = tmp_path / "fw.syx"
+    f.write_bytes(DL._encode_block(0x20000, bytes(DL.BLOCK)))
+
+    class Dev:
+        port = None
+    from jtxremote.devices import sr18_cli as C
+    with pytest.raises(SystemExit) as e:
+        C.send_recovery(Dev(), [str(f)], lambda *_: None)
+    assert "not a recovery file" in str(e.value)
+
+
+def test_download_pacing_is_the_line_time_plus_margin(monkeypatch):
+    """The schedule the TS port mirrors: line time (10 bits a byte at 31250 baud) x 1.3 + 15 ms after each
+    message; a recovery waits ERASE_WAIT (4 s) after its first block instead, a firmware update does not."""
+    sect = _known_sector()
+    syx = DL.build_sector_download(lambda off, n: sect[off - 0x480000:off - 0x480000 + n], 0x480000)
+    msgs = DL.split_messages(syx)
+    assert len(msgs[0]) == 239 and len(msgs) == 683
+    assert DL.message_gap(239) == pytest.approx(239 * 10 / 31250 * 1.3 + 0.015) == pytest.approx(0.114424)
+    g = DL.gaps(msgs, DL.ERASE_WAIT)
+    assert g[0] == 4.0 and all(x == DL.message_gap(239) for x in g[1:])
+    assert DL.gaps(msgs)[0] == DL.message_gap(239)
+
+    class Port:
+        def __init__(self):
+            self.sent = []
+
+        def send(self, m):
+            self.sent.append(m)
+    import time
+    slept = []
+    monkeypatch.setattr(time, "sleep", slept.append)
+    p = Port()
+    assert DL.stream_download(p, syx) == len(msgs) and p.sent == msgs and slept == g
+    slept.clear()
+    p = Port()
+    F.stream_update(p, syx)
+    assert p.sent == msgs and slept == DL.gaps(msgs)
+
+
+def test_firmware_identify_names_only_the_two_known_files():
+    assert F.identify(b"not firmware") is None
+
+
+def test_wait_for_monitor_pings_until_it_answers_or_the_warm_up_ends(monkeypatch):
+    from jtxremote.devices import sr18_writer as W
+
+    class Clock:
+        t = 0.0
+
+        def monotonic(self):
+            return self.t
+
+        def sleep(self, s):
+            self.t += s
+    clock = Clock()
+    monkeypatch.setattr(W, "time", clock)
+
+    class Unit:
+        def __init__(self, states):
+            self.states, self.pings = list(states), 0
+
+        def ping_state(self):
+            self.pings += 1
+            return self.states.pop(0) if self.states else ("silent", None)
+    u = Unit([("silent", None)] * 5 + [("ok", (1, 2))])
+    assert W.wait_for_monitor(u) == ("ok", (1, 2)) and u.pings == 6 and clock.t == 15.0
+    clock.t = 0.0
+    u = Unit([("error", 8)] * 100)
+    assert W.wait_for_monitor(u) == ("error", 8) and clock.t == pytest.approx(63.0)
 
 
 def test_writes_refuse_without_a_checked_safety_copy(tmp_path):

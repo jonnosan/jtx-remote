@@ -276,6 +276,22 @@ def factory_rom(d, dump_dir, go=False, log=print, was=()):
 
 # ---- reading the factory sound ROM (the way back) ---------------------------------------------------------------
 NUM_BANKS, PIECE_READ = 32, 0x4000
+MONITOR_WARMUP = 60.0                   # seconds of pings before giving up on the monitor (a just-opened network
+PING_INTERVAL = 3.0                     # MIDI session can take ~30 s to pass data; so can a unit just power-cycled)
+
+
+def wait_for_monitor(d, warmup: float = MONITOR_WARMUP, interval: float = PING_INTERVAL):
+    """Ping until the V2.07 monitor answers or `warmup` seconds pass, `interval` apart: the step after power-on
+    (and after a firmware update, to show V2.07 took). Returns the last `ping_state()`: ("ok", (version,
+    signature)), or after the warm-up ("error", op) / ("silent", None)."""
+    end = time.monotonic() + warmup
+    while (state := d.ping_state())[0] != "ok":
+        if time.monotonic() > end:
+            return state
+        time.sleep(interval)
+    return state
+
+
 READ_TRIES = 3                         # reads of one sector (the first and two re-reads) before dump_rom gives up
 
 

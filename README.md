@@ -74,7 +74,7 @@ jtx-remote --port "SR-18" sr18 get-sound AmbKik out/          # save a sound's s
 
 # SR-18 recovery — rebuild one 128 KB sound-ROM sector from a dump over the boot loader's download mode
 # (the way back from a sound-ROM sector write that left a sector half-written; the unit then asserts at boot)
-jtx-remote sr18 build-recovery DUMP_DIR 0x480000 recover.syx   # offline; refuses a dump that fails SHA256SUMS
+jtx-remote sr18 build-recovery DUMP_DIR 0x480000 recover.syx   # offline; needs the whole dump (32 banks, SHA256SUMS checks)
 jtx-remote --port "SR-18" sr18 send-recovery recover.syx       # hold REC at power-on first ("Download Ready")
 
 # E-mu Orbit 9090 (stock firmware)

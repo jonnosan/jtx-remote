@@ -35,7 +35,13 @@ EDITS = [
 ]
 
 
-TRAILER = 11                                 # a raw block's bytes after its image data: address 4, pad 5, 0x05, XOR
+TRAILER = D.TRAILER                          # a raw block's bytes after its image data: address 4, pad 5, 0x05, XOR
+
+
+def identify(syx: bytes) -> str | None:
+    """Which firmware file `syx` is, by SHA-256: "stock 1.02", "V2.07", or None. Those two are the only files
+    `firmware-send` streams."""
+    return {STOCK_SHA256: "stock 1.02", V207_SHA256: "V2.07"}.get(hashlib.sha256(syx).hexdigest())
 
 
 def decode_message(msg: bytes) -> bytes:
@@ -136,13 +142,15 @@ def build_v207(stock: bytes) -> bytes:
 
 
 def stream_update(port, syx: bytes, *, progress=None) -> int:
-    """Send a firmware update `.syx` to a unit in Download Ready, paced to the 31250-baud line (+30 % and 15 ms a
-    message). One-way: the loader writes as it goes; a glitch stops it (power-cycle, Download Ready, resend)."""
+    """Send a firmware update `.syx` to a unit in Download Ready, paced by `D.gaps(msgs)` (each message's line
+    time at 31250 baud x 1.3, plus 15 ms; no erase wait: the loader erases each 128 KB sector as a block starts on
+    one and keeps up at this pace). One-way: the loader writes as it goes; a glitch stops it (power-cycle,
+    Download Ready, resend)."""
     import time
     msgs = D.split_messages(syx)
-    for k, m in enumerate(msgs):
+    for k, (m, wait) in enumerate(zip(msgs, D.gaps(msgs))):
         port.send(m)
-        time.sleep(len(m) * 10 / 31250 * 1.3 + 0.015)
+        time.sleep(wait)
         if progress and (k % 100 == 0 or k == len(msgs) - 1):
             progress(k + 1, len(msgs))
     return len(msgs)

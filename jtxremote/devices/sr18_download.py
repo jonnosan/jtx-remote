@@ -33,11 +33,16 @@ import hashlib
 import pathlib
 import struct
 
-from .sr18_soundrom import SECTOR
+from .sr18_soundrom import SECTOR, TOC_AT
 
 HEADER = bytes([0x00, 0x00, 0x0E, 0x2D, 0x03])   # Alesis SysEx manufacturer id + the LD32 updater's format id
 BLOCK = 192                                      # image bytes per block (the stock update's size; do not exceed)
+TRAILER = 11                                     # after a block's image bytes: address u32 LE, 5 zero, 0x05, XOR
+SOUND_ROM_AT = TOC_AT                            # NOR below this is the boot loader (0-0x20000) and the app
 _MIDI_BAUD = 31250
+LINE_MARGIN = 1.3                                # pacing: each message's line time x this ...
+MSG_GAP = 0.015                                  # ... plus this many seconds
+ERASE_WAIT = 4.0                                 # a recovery: seconds after the first block (it erases the sector)
 
 
 def _pack_bits(data: bytes) -> bytes:
@@ -88,6 +93,9 @@ def build_sector_download(reader, sector_base: int) -> bytes:
     (`SoundRom`'s reader / `DumpReader`). Pure and offline."""
     if sector_base % SECTOR:
         raise ValueError(f"sector_base {sector_base:#x} is not {SECTOR:#x}-aligned")
+    if sector_base < SOUND_ROM_AT:
+        raise ValueError(f"sector {sector_base:#x} is below the sound ROM ({SOUND_ROM_AT:#x}): the boot loader and "
+                         f"the app live there; the app is put back with a firmware update, never a recovery")
     sect = reader(sector_base, SECTOR)
     if len(sect) != SECTOR:
         raise ValueError(f"reader returned {len(sect)} bytes for sector {sector_base:#x}, need {SECTOR}")
@@ -114,20 +122,69 @@ def split_messages(syx: bytes) -> list[bytes]:
     return msgs
 
 
-def stream_download(port, syx: bytes, *, erase_wait: float = 4.0, progress=None) -> int:
-    """Stream `syx` to a unit in Download Ready via `port.send(bytes)`, paced to the MIDI line so the interface is
-    never outrun. The first block erases the 128 KB sector, so we wait `erase_wait` seconds before the rest.
-    One-way: the loader sends nothing back and HANGS on any bad block, so a glitch stops it part-way (the sector
-    is simply not fully rewritten — safe to power-cycle and re-run). Returns the number of messages sent."""
+def check_sector_download(syx: bytes) -> int:
+    """The sector base a recovery `.syx` rewrites, after checking it is one this module would build: every message
+    a standard block (header, 192 image bytes, the trailer, a full 8-bit XOR that holds), the first at the base of
+    one 128 KB sector at or above the sound ROM (so the loader erases it first), every block inside that sector,
+    and the blocks covering it whole. Raises ValueError otherwise (a firmware update file, a truncated or edited
+    one), so a wrong file is not streamed to the loader."""
+    msgs = split_messages(syx)
+    raw_len = BLOCK + TRAILER
+    covered = bytearray(SECTOR)
+    base = None
+    for k, m in enumerate(msgs):
+        if bytes(m[1:1 + len(HEADER)]) != HEADER or (len(m) - 2 - len(HEADER)) * 7 != raw_len * 8:
+            raise ValueError(f"message {k} is not a standard {BLOCK}-byte download block")
+        payload = m[1 + len(HEADER):-1]
+        acc = nbits = 0
+        raw = bytearray()
+        for g in payload:
+            acc = (acc << 7) | (g & 0x7F)
+            nbits += 7
+            while nbits >= 8:
+                nbits -= 8
+                raw.append((acc >> nbits) & 0xFF)
+        if raw[BLOCK + 4:BLOCK + 10] != b"\x00" * 5 + b"\x05" or _xor(raw[:-1]) != raw[-1]:
+            raise ValueError(f"message {k}: bad trailer or checksum")
+        addr = struct.unpack("<I", raw[BLOCK:BLOCK + 4])[0]
+        if base is None:
+            base = addr
+            if base % SECTOR or base < SOUND_ROM_AT:
+                raise ValueError(f"the first block is at {base:#x}, not the base of a sound-ROM sector")
+        if not base <= addr <= base + SECTOR - BLOCK:
+            raise ValueError(f"message {k} at {addr:#x} is outside sector {base:#x}")
+        covered[addr - base:addr - base + BLOCK] = b"\x01" * BLOCK
+    if base is None or covered.count(0):
+        raise ValueError("the blocks do not cover the whole sector")
+    return base
+
+
+def message_gap(msg_len: int) -> float:
+    """Seconds to wait after sending a `msg_len`-byte message: its time on the 31250-baud line (10 bits a byte)
+    x LINE_MARGIN, plus MSG_GAP. The loader sends nothing back, so this is the only flow control."""
+    return msg_len * 10 / _MIDI_BAUD * LINE_MARGIN + MSG_GAP
+
+
+def gaps(msgs, erase_wait: float | None = None) -> list[float]:
+    """The wait after each message: `message_gap` of its length, except after the first when `erase_wait` is
+    given (a recovery: that block erases the 128 KB sector). A firmware update passes None (no extra wait)."""
+    return [erase_wait if (k == 0 and erase_wait is not None) else message_gap(len(m)) for k, m in enumerate(msgs)]
+
+
+def stream_download(port, syx: bytes, *, erase_wait: float = ERASE_WAIT, progress=None) -> int:
+    """Stream a recovery `syx` (checked by `check_sector_download` first) to a unit in Download Ready via
+    `port.send(bytes)`, paced by `gaps(msgs, erase_wait)`: the first block erases the 128 KB sector, so we wait
+    `erase_wait` seconds before the rest. One-way: the loader sends nothing back and HANGS on any bad block, so a
+    glitch stops it part-way (the sector is simply not fully rewritten — safe to power-cycle and re-run).
+    Returns the number of messages sent."""
     import time
 
+    check_sector_download(syx)
     msgs = split_messages(syx)
-    port.send(msgs[0])
-    time.sleep(erase_wait)
-    for k, m in enumerate(msgs[1:], 1):
+    for k, (m, wait) in enumerate(zip(msgs, gaps(msgs, erase_wait))):
         port.send(m)
-        time.sleep(len(m) * 10 / _MIDI_BAUD * 1.3 + 0.015)   # >= the block's line time, plus a little margin
-        if progress and k % 100 == 0:
+        time.sleep(wait)
+        if progress and k and k % 100 == 0:
             progress(k, len(msgs))
     return len(msgs)
 
