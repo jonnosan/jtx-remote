@@ -133,6 +133,15 @@ class SR18Error(RuntimeError):
     pass
 
 
+class MonitorRefused(SR18Error):
+    """The monitor answered with an ERROR reply (`0x7F`): the unit is on V2.07 and heard us, but refused the
+    request. `op` is the request op it names (None if the reply carried none)."""
+
+    def __init__(self, msg: str, op=None):
+        super().__init__(msg)
+        self.op = op
+
+
 @register("sr18")
 class SR18(Monitor):
     """Alesis SR-18 / Akai XR20 on V2.07, over a Port (`send`/`recv`). Pass `port=None` for codec-only use."""
@@ -160,7 +169,9 @@ class SR18(Monitor):
             if p is None:
                 continue
             if p[0] == ERROR:
-                raise SR18Error(f"monitor error for op {want_op - REPLY:#x} (refused op {p[1][0] if p[1] else '?'})")
+                refused = p[1][0] if p[1] else None
+                raise MonitorRefused(f"monitor error for op {want_op - REPLY:#x} (refused op "
+                                     f"{'?' if refused is None else refused})", refused)
             if p[0] == want_op:
                 return p[1]
         return None
@@ -170,15 +181,26 @@ class SR18(Monitor):
         """Is the V2.07 monitor answering? (A stock unit ignores 0x08.)"""
         return self.version() is not None
 
-    def version(self, timeout: float = PING_TIMEOUT):
-        """(monitor version, signature byte) from the ping reply, or None if nothing answers."""
+    def ping_state(self, timeout: float = PING_TIMEOUT):
+        """One ping, told three ways: `("ok", (version, signature))` when the monitor answers; `("error", op)` when
+        an ERROR reply comes back (something on this port speaks the monitor and refused; `op` as it named it, or
+        None, also for a reply too short to read); `("silent", None)` when nothing answers in `timeout` (a stock
+        unit, the wrong port, a cable)."""
         self._drain()
         self._send(PING)
         try:
             p = self._await(PING | REPLY, timeout)
-        except SR18Error:
-            return None
-        return (p[0], p[1]) if p and len(p) >= 2 else None
+        except MonitorRefused as e:
+            return ("error", e.op)
+        if p is None:
+            return ("silent", None)
+        return ("ok", (p[0], p[1])) if len(p) >= 2 else ("error", None)
+
+    def version(self, timeout: float = PING_TIMEOUT):
+        """(monitor version, signature byte) from the ping reply, or None if it did not answer (an ERROR reply
+        and silence both give None here; `ping_state` tells them apart)."""
+        state, value = self.ping_state(timeout)
+        return value if state == "ok" else None
 
     def peek(self, addr: int, length: int) -> bytes:
         _refuse_core_mmr(addr, length, "peek")

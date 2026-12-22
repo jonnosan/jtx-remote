@@ -67,7 +67,7 @@ jtx-remote --port "DSP1000P" dsp1000p peek 0x300B0 4             # DSP coefficie
 jtx-remote --port "DSP1000P" dsp1000p meters 5                   # the L/R meters for 5 s
 
 jtx-remote --port "SR-18" sr18 catalogue                      # counts of samples / sounds / kits
-jtx-remote --port "SR-18" sr18 catalogue --samples --detail   # every sample: rate, length, loop, 64 KB footprint
+jtx-remote --port "SR-18" sr18 catalogue --samples --detail   # every sample: rate, length, loop, 128 KB-sector footprint
 jtx-remote --port "SR-18" sr18 catalogue --kits --usage       # each kit's sounds; which sounds use each sample
 jtx-remote --port "SR-18" sr18 get-sample 107be6f3 kick.wav   # save one factory sample as a WAV
 jtx-remote --port "SR-18" sr18 get-sound AmbKik out/          # save a sound's sample(s) as WAVs

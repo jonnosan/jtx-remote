@@ -446,3 +446,30 @@ def test_writes_refuse_without_a_checked_safety_copy(tmp_path):
     (tmp_path / "bank_03.bin").write_bytes(b"x")
     assert "fails its checksums" in refused(tmp_path)
 
+
+
+# ---- ping states, and a partial dump --------------------------------------------------------------------------
+def test_ping_state_tells_answer_error_and_silence_apart():
+    d, sim = dev()
+    assert d.ping_state() == ("ok", (S.FakeSR18.MON_VER, S.FakeSR18.MON_SIG))
+    sim.send = lambda msg: sim._out.append(bytes(S.frame(S.ERROR, [S.PING])))     # refuses the ping
+    assert d.ping_state() == ("error", S.PING)
+    assert d.version() is None and d.ping() is False                              # the old answers hold
+    sim.send = lambda msg: sim._out.append(bytes(S.frame(S.ERROR, [])))
+    assert d.ping_state() == ("error", None)
+    d2, _ = dev(os="1.02")
+    assert d2.ping_state(timeout=0.05) == ("silent", None)
+
+
+def test_dump_reader_reads_partial_banks_by_either_name(tmp_path):
+    (tmp_path / "bank_00.bin").write_bytes(b"\x00" * SR.BANK_BYTES)
+    (tmp_path / "bank_01.part").write_bytes(b"\x11" * 0x4000)                     # what dump_rom writes
+    (tmp_path / "bank_02.bin.part").write_bytes(b"\x22" * 0x4000)                 # the older name
+    (tmp_path / "bank_03.bin").write_bytes(b"\x33" * SR.BANK_BYTES)
+    (tmp_path / "bank_03.part").write_bytes(b"\x99" * 0x10)                       # a whole .bin wins
+    r = SR.DumpReader(tmp_path)
+    assert r.read(SR.BANK_BYTES + 0x3FFE, 2) == b"\x11\x11"
+    assert r.read(2 * SR.BANK_BYTES, 4) == b"\x22" * 4
+    assert r.read(3 * SR.BANK_BYTES, 4) == b"\x33" * 4
+    with pytest.raises(EOFError):
+        r.read(SR.BANK_BYTES + 0x4000, 1)                                          # past the end of the .part

@@ -249,8 +249,11 @@ def _unit(dev, out, warmup=60.0):
         raise SystemExit("--go needs a MIDI port: jtx-remote --port NAME sr18 ...")
     dev.reply_timeout = 2.0
     end = time.monotonic() + warmup
-    while dev.version() is None:
+    while (state := dev.ping_state())[0] != "ok":
         if time.monotonic() > end:
+            if state[0] == "error":
+                raise SystemExit(f"the V2.07 monitor answers the ping with an error (op {state[1]}): power-cycle "
+                                 f"the unit and try again")
             raise SystemExit("no answer from the V2.07 monitor (is the unit on V2.07, and on this port?)")
         time.sleep(3)
     return dev

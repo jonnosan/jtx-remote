@@ -4,7 +4,7 @@ A *reader* is any `read(flash_off, length) -> bytes` over the 32 MB NOR — a li
 directory (`DumpReader`). The resource directory (TOC) at flash `0x80000` indexes the factory **samples** (raw
 PCM, named by an 8-hex-digit id), **sounds** (multisamples — the named, playable units built from samples),
 patterns, songs and the drum-kit / bass **programs**. This decodes the sample/sound/kit hierarchy, each sample's
-12-byte header (rate, length, loop) and its 64 KB-sector footprint. **Read-only** — it never writes the device.
+12-byte header (rate, length, loop) and its 128 KB-sector footprint. **Read-only** — it never writes the device.
 
 Reverse-engineered from the firmware (`tables/tbl.c`); format write-up:
 https://github.com/jonnosan/jtx-undocumented-midi-details/blob/main/sr18/sound-rom.md
@@ -55,14 +55,16 @@ class Sound:
 
 
 class DumpReader:
-    """A reader over a directory of `bank_NN.bin` files (a full or partial dump)."""
+    """A reader over a directory of `bank_NN.bin` files (a full or partial dump). A bank `dump_rom` has not
+    finished is read from its `bank_NN.part` (older dumps named it `bank_NN.bin.part`) as far as it goes; a whole
+    `.bin` wins over a `.part` of the same bank."""
 
     def __init__(self, directory):
         d = pathlib.Path(directory)
         self.banks: dict[int, bytes] = {}
         for f in sorted(d.glob("bank_*.bin")):
             self.banks[int(f.stem.split("_")[1])] = f.read_bytes()
-        for f in sorted(d.glob("bank_*.bin.part")):
+        for f in sorted(d.glob("bank_*.part")):            # bank_NN.part, and the older bank_NN.bin.part
             self.banks.setdefault(int(f.name.split("_")[1].split(".")[0]), f.read_bytes())
         if not self.banks:
             raise FileNotFoundError(f"no bank_NN.bin files in {d}")
