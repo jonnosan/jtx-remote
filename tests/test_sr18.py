@@ -497,6 +497,8 @@ def test_check_sector_download_refuses_what_build_recovery_would_not_make():
     bad(low + b"".join(msgs[1:]))                                                 # the app's sectors
     fw = b"".join(DL._encode_block(0x20000 + k, sect[k:k + DL.BLOCK]) for k in range(0, 50 * DL.BLOCK, DL.BLOCK))
     bad(fw)                                                                       # a firmware update
+    bad(syx + msgs[0])                                    # the base block again: a second erase after the rest
+    bad(b"".join(msgs[:300]) + msgs[0] + b"".join(msgs[300:]))
 
 
 def test_cli_send_recovery_refuses_a_file_that_is_not_a_recovery(tmp_path):

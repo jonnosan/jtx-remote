@@ -125,9 +125,10 @@ def split_messages(syx: bytes) -> list[bytes]:
 def check_sector_download(syx: bytes) -> int:
     """The sector base a recovery `.syx` rewrites, after checking it is one this module would build: every message
     a standard block (header, 192 image bytes, the trailer, a full 8-bit XOR that holds), the first at the base of
-    one 128 KB sector at or above the sound ROM (so the loader erases it first), every block inside that sector,
-    and the blocks covering it whole. Raises ValueError otherwise (a firmware update file, a truncated or edited
-    one), so a wrong file is not streamed to the loader."""
+    one 128 KB sector at or above the sound ROM (so the loader erases it first) and no later block there (it
+    would erase the sector again), every block inside that sector, and the blocks covering it whole. Raises
+    ValueError otherwise (a firmware update file, a truncated or edited one), so a wrong file is not streamed to
+    the loader."""
     msgs = split_messages(syx)
     raw_len = BLOCK + TRAILER
     covered = bytearray(SECTOR)
@@ -151,6 +152,9 @@ def check_sector_download(syx: bytes) -> int:
             base = addr
             if base % SECTOR or base < SOUND_ROM_AT:
                 raise ValueError(f"the first block is at {base:#x}, not the base of a sound-ROM sector")
+        elif addr == base:
+            raise ValueError(f"message {k} is at the sector base {base:#x} again: the loader would erase the sector "
+                             f"a second time, losing the blocks before it")
         if not base <= addr <= base + SECTOR - BLOCK:
             raise ValueError(f"message {k} at {addr:#x} is outside sector {base:#x}")
         covered[addr - base:addr - base + BLOCK] = b"\x01" * BLOCK
