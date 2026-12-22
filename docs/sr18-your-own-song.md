@@ -192,7 +192,7 @@ jtx-remote --port "MIDI" sr18 firmware-send ld32-app-1.02.syx
 ```
 
 It first checks the sound ROM is factory (`sr18 check-factory`: every sector hashed on the unit against the
-SOUNDROM V1.04 hashes kept in the code, from one unit's dump; other versions untested, `--dump my-sr18-dump/` compares
+SOUNDROM V1.06d hashes kept in the code, from one unit's dump; other versions untested, `--dump my-sr18-dump/` compares
 with your own dump instead), because stock 1.02 has no monitor and the sound ROM can't be put back after it. Only then
 does it ask you to hold REC at power-on for `Download Ready` and press Enter. `--rom-not-factory-ok` skips the
 refusal and prints what stays.

@@ -230,8 +230,8 @@ jtx-remote --port "MIDI" sr18 firmware-send ld32-app-1.02.syx  # unit switched o
 ```
 
 `check-factory` compares the unit's hash of each 128 KB sector with a table of the factory hashes kept in the code
-(`jtxremote/devices/sr18_factory_v104.py`: 252 hashes and the SHA-256 of the dump they came from; no ROM bytes). That
-table is **SOUNDROM V1.04, from one unit's dump**; other sound-ROM versions are untested, and banks can differ between
+(`jtxremote/devices/sr18_factory_v106d.py`: 252 hashes and the SHA-256 of the dump they came from; no ROM bytes). That
+table is **SOUNDROM V1.06d, from one unit's dump**; other sound-ROM versions are untested, and banks can differ between
 units. If most sectors differ, it reports an unknown sound ROM rather than edits: then compare with your own dump
 (`--dump MY_SR18_DUMP/`). Sectors that differ are put back with `sr18 factory-rom --dump MY_SR18_DUMP/ --go`, before
 the revert. `firmware-send` sends stock 1.02 only after the check passes (it also takes `--dump`), and refuses a unit

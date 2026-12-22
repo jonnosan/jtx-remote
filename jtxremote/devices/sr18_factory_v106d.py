@@ -4,8 +4,8 @@ hash16 of each 128 KB sound-ROM sector, 0x80000 up to 0x2000000 (252 sectors), a
 the whole dump (32 banks in order). Hashes only: no ROM bytes.
 """
 
-NAME = 'SOUNDROM V1.04'
-PROVENANCE = "SOUNDROM V1.04, one unit's dump (sr18 dump-rom, each sector checked on the unit); other sound-ROM versions untested"
+NAME = 'SOUNDROM V1.06d'
+PROVENANCE = "SOUNDROM V1.06d, one unit's dump (sr18 dump-rom, each sector checked on the unit); other sound-ROM versions untested"
 SHA256 = '73701000e990ae797ea154afa0d79ee0fad67404aa842d30cb219d7e07fef3f6'
 HASHES = (
     0x33f959ce, 0x39ea946e, 0xf7a41f67, 0x87384236, 0xfbda3708, 0x2d94980e,

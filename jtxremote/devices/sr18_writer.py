@@ -463,13 +463,13 @@ def factory_rom(d, dump_dir, go=False, log=print, was=(), stub=V1, put_back=0, a
 def check_factory(d, table=None, stub=V1, log=print, progress=None) -> dict:
     """Is the unit's sound ROM factory? Each sound-ROM sector hashed on the unit (`sound_rom_hashes`, as
     `factory_rom` does) against a known factory set's hashes (`table`: a `sr18_factory.FactorySet`; by default
-    SOUNDROM V1.04, one unit's dump), so no dump is needed. Read only. The check before going back to stock 1.02,
+    SOUNDROM V1.06d, one unit's dump), so no dump is needed. Read only. The check before going back to stock 1.02,
     which has no monitor: after it the sound ROM can no longer be put back.
 
     Returns {"matches": every sector is the set's, "differ": [sector bases that are not], "unknown": most sectors
     differ, so this is another sound ROM (another version, or another unit's banks), not edits to this one}."""
     from . import sr18_factory as FT
-    fs = FT.SOUNDROM_V104 if table is None else table
+    fs = FT.SOUNDROM_V106D if table is None else table
     sectors = range(SOUNDROM_LO, NOR_END, SECTOR)
     if len(fs.hashes) != len(sectors):
         raise WriteError(f"{fs.name}: {len(fs.hashes)} sector hashes, the sound ROM has {len(sectors)}")

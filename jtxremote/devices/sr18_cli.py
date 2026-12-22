@@ -265,12 +265,12 @@ ROM_LOST = ("Stock 1.02 has no monitor: after it, the sound ROM can't be checked
 
 def _factory_set(vals, out):
     """The set check-factory compares with: the unit's own dump (`--dump`, after the safety-copy gate) or the
-    known SOUNDROM V1.04."""
+    known SOUNDROM V1.06d."""
     from . import sr18_factory as FT
     if vals.get("--dump"):
         _safety_copy(vals["--dump"], "check-factory", out)
         return FT.table_from_dump(vals["--dump"])
-    return FT.SOUNDROM_V104
+    return FT.SOUNDROM_V106D
 
 
 def _check_report(fs, rep, out):

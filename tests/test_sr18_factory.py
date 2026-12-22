@@ -1,6 +1,6 @@
 """sr18_factory and check_factory: the sound ROM checked against a known factory set's sector hashes with no dump,
 and the gate it puts on sending stock 1.02. On the simulator, whose ROM is synthetic, so the tests give the check a
-table made from the sim's own image (the embedded SOUNDROM V1.04 table is checked for shape only)."""
+table made from the sim's own image (the embedded SOUNDROM V1.06d table is checked for shape only)."""
 import hashlib
 import struct
 import time
@@ -34,9 +34,9 @@ def _unit(img, **kw):
     return S.SR18(sim, reply_timeout=0.2), sim
 
 
-def test_the_embedded_set_is_soundrom_v104_from_one_units_dump():
-    fs = FT.SOUNDROM_V104
-    assert fs.name == "SOUNDROM V1.04"
+def test_the_embedded_set_is_soundrom_v106d_from_one_units_dump():
+    fs = FT.SOUNDROM_V106D
+    assert fs.name == "SOUNDROM V1.06d"
     assert "one unit's dump" in fs.provenance and "untested" in fs.provenance
     assert len(fs.hashes) == (W.NOR_END - W.SOUNDROM_LO) // W.SECTOR == 252
     assert all(0 <= h < 1 << 32 for h in fs.hashes) and len(set(fs.hashes)) == 252
@@ -118,7 +118,7 @@ def test_another_sound_rom_is_unknown_not_edits(small):
 def test_a_table_of_the_wrong_size_is_refused(small):
     d, sim = _unit(_rom())
     with pytest.raises(W.WriteError, match="252 sector hashes, the sound ROM has 4"):
-        W.check_factory(d, FT.SOUNDROM_V104, log=lambda *_: None)
+        W.check_factory(d, FT.SOUNDROM_V106D, log=lambda *_: None)
     assert not sim.transcript                                     # refused before anything was sent
 
 
@@ -145,7 +145,7 @@ def _cli(d, *argv):
 def sim_set(small, monkeypatch):
     """The CLI's default set made the sim's (the embedded one is for a real unit's 252 sectors)."""
     img = _rom()
-    monkeypatch.setattr(FT, "SOUNDROM_V104", FT.table_from_image(img, "SOUNDROM V1.04 (sim)"))
+    monkeypatch.setattr(FT, "SOUNDROM_V106D", FT.table_from_image(img, "SOUNDROM V1.06d (sim)"))
     return img
 
 
@@ -205,10 +205,10 @@ def test_stock_is_refused_over_an_edited_sound_rom_unless_overridden(stock, sim_
 
 
 def test_stock_over_an_unknown_sound_rom_says_so(stock, small, monkeypatch):
-    monkeypatch.setattr(FT, "SOUNDROM_V104", FT.table_from_image(_rom(seed=9), "SOUNDROM V1.04 (sim)"))
+    monkeypatch.setattr(FT, "SOUNDROM_V106D", FT.table_from_image(_rom(seed=9), "SOUNDROM V1.06d (sim)"))
     d, sim = _unit(_rom())
     rc, out, _ = _send(sim, d, monkeypatch, stock)
-    assert rc.startswith("exit: refused") and any("isn't SOUNDROM V1.04 (sim)" in x for x in out)
+    assert rc.startswith("exit: refused") and any("isn't SOUNDROM V1.06d (sim)" in x for x in out)
 
 
 def test_a_silent_unit_is_refused_unless_overridden(stock, sim_set, monkeypatch):
