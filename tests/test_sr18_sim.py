@@ -1,0 +1,289 @@
+"""sr18_sim: the real SR18 driver and the real sr18_writer / sr18_download / sr18_firmware functions, end to end
+against the wire-level simulated unit (no Alesis bytes: the sound ROM and the update file are synthetic)."""
+import hashlib
+import pathlib
+import struct
+import time
+import wave
+
+import pytest
+
+from jtxremote.devices import sr18 as S
+from jtxremote.devices import sr18_download as D
+from jtxremote.devices import sr18_firmware as F
+from jtxremote.devices import sr18_sim as M
+from jtxremote.devices import sr18_soundrom as SR
+from jtxremote.devices import sr18_writer as W
+from jtxremote.formats import sr18file as f
+
+QUIET = dict(log=lambda *_: None)
+S0, S1 = 0x90000, 0xA0100                 # two factory samples: one in the directory's sector, one in the next
+S1_FRAMES = 64
+KM_AT = 0x82014                           # the one sound's keymap
+
+
+def _build_rom() -> bytes:
+    """A minimal valid sound ROM over two sectors (as test_sr18._build_rom): 2 samples, 1 sound, 1 drum kit."""
+    img = bytearray(b"\xff" * 0xC0000)
+
+    def put(off, data):
+        img[off:off + len(data)] = data
+
+    def field(addr, base):
+        put(addr, struct.pack("<I", base - addr))
+
+    base_s = 0x81000
+    field(SR.SAMPLES, base_s)
+    put(base_s, struct.pack("<I", 2))
+    put(base_s + 4, struct.pack("<II", S0 - (base_s + 4), 20) + b"aaaa0001")
+    put(base_s + 20, struct.pack("<II", S1 - (base_s + 20), 12 + 2 * S1_FRAMES) + b"bbbb0002")
+    put(S0, struct.pack("<IHBBI", 4, 22050, 1, 2, 0xFFFFFFFF) + bytes(range(8)))
+    put(S1, struct.pack("<IHBBI", S1_FRAMES, 22050, 1, 2, 0xFFFFFFFF) + bytes(range(2 * S1_FRAMES)))
+    base_m = 0x82000
+    field(SR.MULTISAMPLES, base_m)
+    put(base_m, struct.pack("<I", 1))
+    put(base_m + 4, struct.pack("<II", KM_AT - (base_m + 4), 0x124) + b"TestKik\x00")
+    km = bytearray(0x124)
+    km[0:8], km[18:26] = b"aaaa0001", b"bbbb0002"
+    put(KM_AT, bytes(km))
+    field(0x80004, 0x83300); put(0x83300, struct.pack("<I", 0))
+    field(0x80014, 0x83400); put(0x83400, struct.pack("<I", 0))
+    base_p = 0x84000
+    field(0x80034, base_p)
+    put(base_p, struct.pack("<I", 1))
+    put(base_p + 4, struct.pack("<II", 16, 0x1F8) + b"Kit1\x00\x00\x00\x00")
+    body = bytearray(0x1F8)
+    body[21] = 1
+    body[24:32] = b"TestKik\x00"
+    put(base_p + 20, bytes(body))
+    field(SR.PATTERNS, 0x83000); put(0x83000, struct.pack("<I", 2))
+    field(SR.SONGS, 0x83200); put(0x83200, struct.pack("<I", 1))
+    return bytes(img)
+
+
+def _dump_dir(tmp_path, rom):
+    d = tmp_path / "dump"
+    d.mkdir()
+    (d / "bank_00.bin").write_bytes(rom + b"\xff" * (W.BANK - len(rom)))
+    return d
+
+
+def _wav(path, frames):
+    with wave.open(str(path), "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(22050)
+        w.writeframes(frames)
+
+
+def _build(tmp_path, name, slot, frames, keymap=None):
+    """An upload set (slots.tsv + a WAV) and a keymaps file, as `sr18song build` writes them."""
+    up = tmp_path / name
+    up.mkdir()
+    _wav(up / "x.wav", frames)
+    blob = W.sample_blob(up / "x.wav", 1 << 20)
+    (up / "slots.tsv").write_text(f"slot\tfile\tbytes\n{slot}\tx.wav\t{len(blob)}\n")
+    km = tmp_path / f"{name}_keymaps.tsv"
+    rows = "sound\tflash\tdescriptor\n" + (f"TestKik\t{KM_AT:#x}\t{keymap.hex()}\n" if keymap else "")
+    km.write_text(rows)
+    return up, km, blob
+
+
+def unit(nor=None, **kw):
+    sim = M.SimSR18(nor=nor, **kw)
+    return S.SR18(sim, reply_timeout=0.2), sim
+
+
+@pytest.fixture
+def small_nor(monkeypatch):
+    """Sweeps of the sound ROM stop after the two sectors the synthetic ROM uses (hashing 252 sectors in Python
+    takes a while); the sim still holds the whole 32 MB."""
+    monkeypatch.setattr(W, "NOR_END", 0xC0000)
+
+
+# ---- the monitor --------------------------------------------------------------------------------------------
+def test_ping_states_stock_thru_and_duplicate():
+    d, _ = unit()
+    assert d.ping_state() == ("ok", (M.SimSR18.MON_VER, M.SimSR18.MON_SIG))
+    assert unit(os="1.02")[0].ping_state(timeout=0.05) == ("silent", None)
+    d, sim = unit(thru=True, duplicate=True)                      # an echoing cable, a doubled reply
+    assert d.version() == (M.SimSR18.MON_VER, M.SimSR18.MON_SIG)
+    assert d.peek(W.SCREEN, 6) == b"Rock 1"
+
+
+def test_read_flash_honours_the_latch_across_banks():
+    nor = bytes((i * 13) & 0xFF for i in range(2 * W.BANK))
+    d, sim = unit(nor)
+    assert d.read_flash(W.BANK - 100, 200) == nor[W.BANK - 100:W.BANK + 100]
+    assert sim.bank == 0
+
+
+def test_rules_raise_when_strict():
+    d, sim = unit()
+    for _ in range(W.RUN):
+        d.poke(W.BUF, b"\x01")
+    with pytest.raises(M.SimRuleBroken, match="without a call"):
+        d.poke(W.BUF, b"\x01")
+    d, _ = unit()
+    with pytest.raises(M.SimRuleBroken, match="before it was loaded"):
+        d.call(W.FW_CODE)
+    d, _ = unit()
+    W.load_writer(d)
+    with pytest.raises(M.SimRuleBroken, match="freezes"):
+        W.op(d, W.OP_CALL, W.BROADCAST, W.KEY_DOWN, 9)
+    d, sim = unit()
+    with pytest.raises(M.SimRuleBroken, match="core MMRs"):
+        sim.send(bytes(S.frame(S.PEEK, [*S.v7(0xFFE02004, 5), *S.v7(4, 2)])))     # past the driver's own refusal
+    d, _ = unit()
+    with pytest.raises(M.SimRuleBroken, match="live app code"):
+        d.poke(0x200210, b"\x00")
+
+
+def test_a_wedge_silences_the_unit_until_a_power_cycle():
+    d, sim = unit(strict=False)
+    with pytest.raises(S.SR18Error, match="no poke reply"):
+        d.poke(0x200200, bytes(48))                              # runs into 0x200210
+    assert sim.wedged and d.ping_state(timeout=0.05) == ("silent", None)
+    sim.power_cycle()
+    assert d.ping_state()[0] == "ok"
+
+
+def test_a_note_relatches_the_bank_under_the_stub():
+    """The hazard BACKLOG U6 removes: a note between `select_bank` and the stub's erase moves the erase."""
+    nor = bytearray(_build_rom() + b"\xff" * (W.BANK - 0xC0000))
+    nor += bytes(range(256)) * (W.BANK // 256)                    # bank 1: something to lose
+    d, sim = unit(bytes(nor), note_bank=1)
+    W.load_writer(d)
+    d.select_bank(0)
+    sim.send(bytes([0x99, 36, 100]))                              # someone plays a pad
+    W.op(d, W.OP_ERASE, 0xA0000)
+    assert sim.nor[W.BANK + 0xA0000:W.BANK + 0xC0000] == b"\xff" * W.SECTOR
+    assert sim.nor[0xA0000:0xC0000] == nor[0xA0000:0xC0000]
+
+
+# ---- sr18_writer end to end ---------------------------------------------------------------------------------
+def test_dump_rom_of_one_bank_matches_the_nor(tmp_path, monkeypatch):
+    nor = bytes((i * 7 + (i >> 12)) & 0xFF for i in range(2 * W.BANK))
+    d, sim = unit(nor)
+    monkeypatch.setattr(W, "time", sim.clock)
+    said = []
+    W.dump_rom(d, tmp_path, banks=[1], log=said.append)
+    assert (tmp_path / "bank_01.bin").read_bytes() == nor[W.BANK:]
+    assert sim.bank == 0 and not (tmp_path / "SHA256SUMS").exists()
+    assert 8 * 60 < sim.clock.t < 20 * 60                         # on the wire: minutes a bank (measured ~11.5)
+    assert "bank 01 done" in said
+
+
+def test_rmw_sector_on_the_sim(tmp_path):
+    rom = _build_rom()
+    d, sim = unit(rom)
+    W.load_writer(d)
+    s = 0xA0000
+    sect = bytearray(rom[s:s + W.SECTOR])
+    sect[0x100:0x200] = bytes(range(256))
+    W.rmw_sector(d, s, bytes(sect), rom[s:s + W.SECTOR], **QUIET)
+    assert bytes(sim.nor[s:s + W.SECTOR]) == bytes(sect)
+    assert bytes(sim.nor[:s]) == rom[:s] and set(sim.nor[s + W.SECTOR:]) == {0xFF}
+    allowed = [(0x1F35B8, 0x200000), (W.FW_CODE, W.FW_CODE + len(W.FLASHWRITE)), (W.FW_PARAMS, W.FW_PARAMS + 16),
+               (S.FLASH_BANK_LATCH, S.FLASH_BANK_LATCH + 2)]
+    assert all(any(lo <= a and a + n <= hi for lo, hi in allowed) for a, n in sim.poked)
+    assert not sim.violations
+
+
+def test_install_then_another_song_then_factory_rom(tmp_path, small_nor, monkeypatch):
+    rom = _build_rom()
+    dump = _dump_dir(tmp_path, rom)
+    d, sim = unit(rom)
+    monkeypatch.setattr(W, "time", sim.clock)
+    up_a, km_a, blob_a = _build(tmp_path, "a", "bbbb0002", bytes(range(255, 127, -1)))    # 64 frames into S1
+    W.install(d, dump, up_a, km_a, **QUIET)
+    want_a = bytearray(rom)
+    want_a[S1:S1 + len(blob_a)] = blob_a
+    assert bytes(sim.nor[:len(rom)]) == bytes(want_a)
+
+    keymap = bytearray(rom[KM_AT:KM_AT + W.DESC])
+    keymap[8] = 0x7F
+    up_b, km_b, blob_b = _build(tmp_path, "b", "aaaa0001", b"\x10\x20" * 4, keymap)       # S0 + the keymap
+    monkeypatch.setattr(W, "peek_sector", lambda *a: pytest.fail("read back a sector a known build explains"))
+    W.install(d, dump, up_b, km_b, **QUIET, was=[(up_a, km_a)])
+    want_b = bytearray(rom)
+    want_b[S0:S0 + len(blob_b)] = blob_b
+    want_b[KM_AT:KM_AT + W.DESC] = keymap
+    assert bytes(sim.nor[:len(rom)]) == bytes(want_b)               # song A's sector is back to the dump
+
+    assert W.factory_rom(d, dump, go=True, **QUIET, was=[(up_b, km_b)]) == [0x80000]
+    assert bytes(sim.nor[:len(rom)]) == rom and sim.bank == 0
+    assert not sim.violations
+
+
+def test_restore_writes_the_serial_flash(monkeypatch):
+    blocks = f.allocate({(f.SETUP, 0): f.setup_file(None)})
+    syx, img = b"".join(f.restore_messages(blocks)), b"".join(blocks)
+    d, sim = unit(sf=b"\x11" * M.SF_BYTES)
+    monkeypatch.setattr(W, "time", sim.clock)
+    W.restore(d, syx, **QUIET)
+    assert bytes(sim.sf[:len(img)]) == img and set(sim.sf[len(img):]) == {0xFF}
+    assert not sim.violations
+
+
+def test_panel_on_the_sim(monkeypatch):
+    d, sim = unit()
+    monkeypatch.setattr(W, "time", sim.clock)
+    p = W.Panel(d)
+    assert p.screen() == "Rock 1" and not p.running()
+    p.song_mode()
+    p.top()
+    assert p.running() and (W.LOCATE, 0, 0) in sim.fn_calls
+    p.stop()
+    assert not p.running()
+
+
+# ---- the boot loader ----------------------------------------------------------------------------------------
+def _stream(port, syx, monkeypatch, clock):
+    monkeypatch.setattr(time, "sleep", clock.sleep)
+    return D.stream_download(port, syx)
+
+
+def test_recovery_download_rewrites_a_sector(tmp_path, monkeypatch):
+    rom = _build_rom()
+    broken = bytearray(rom)
+    broken[0xA0000:0xC0000] = b"\xff" * W.SECTOR                    # erased, never rewritten
+    sim = M.SimSR18(nor=bytes(broken))
+    syx = D.build_sector_download(SR.DumpReader(_dump_dir(tmp_path, rom)).read, 0xA0000)
+    sim.power_cycle(hold="REC")
+    _stream(sim, syx, monkeypatch, sim.clock)
+    assert sim.download_state == "ready" and bytes(sim.nor[:len(rom)]) == rom
+    assert sim.download_bytes == len(D.split_messages(syx)) * D.BLOCK
+
+
+def test_a_bad_block_hangs_the_loader(tmp_path):
+    rom = _build_rom()
+    msgs = D.split_messages(D.build_sector_download(SR.DumpReader(_dump_dir(tmp_path, rom)).read, 0xA0000))
+    sim = M.SimSR18()
+    sim.power_cycle(hold="REC")
+    bad = bytearray(msgs[1])
+    bad[20] ^= 0x01
+    for m in (msgs[0], bytes(bad), msgs[2]):
+        sim.send(m)
+    assert sim.download_state == "csum" and sim.download_bytes == D.BLOCK
+
+
+def test_a_firmware_update_through_the_loader_brings_up_the_monitor(monkeypatch):
+    """A synthetic app ("V1.02" at the version string) edited by apply_edits, flashed, power-cycled: it answers."""
+    at = M.VERSION_AT - M.APP_AT
+    image = bytearray((i * 29) & 0xFF for i in range((at // D.BLOCK + 2) * D.BLOCK))
+    image[at:at + 5] = b"V1.02"
+    stock = b"".join(D._encode_block(M.APP_AT + k, image[k:k + D.BLOCK]) for k in range(0, len(image), D.BLOCK))
+    ours = F.apply_edits(stock, [("version string", at, hashlib.sha256(b"V1.02").hexdigest(), b"V2.07".hex())])
+    sim = M.SimSR18(os="auto")
+    d = S.SR18(sim, reply_timeout=0.2)
+    assert d.ping_state(timeout=0.05) == ("silent", None)
+    sim.power_cycle(hold="REC")
+    _stream(sim, stock, monkeypatch, sim.clock)
+    sim.power_cycle()
+    assert d.ping_state(timeout=0.05) == ("silent", None)          # stock: still no monitor
+    sim.power_cycle(hold="REC")
+    _stream(sim, ours, monkeypatch, sim.clock)
+    sim.power_cycle()
+    assert d.ping_state()[0] == "ok"
+    assert bytes(sim.nor[M.VERSION_AT:M.VERSION_AT + 5]) == b"V2.07" and not sim.violations

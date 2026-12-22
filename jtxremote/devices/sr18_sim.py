@@ -1,0 +1,343 @@
+"""A simulated SR-18 on the wire: a Port (`send` / `recv(timeout)`) that answers the V2.07 monitor as the unit does,
+runs our RAM stub (`sr18_writer.FLASHWRITE`) when it is called, and holds a 32 MB NOR and a 1 MB serial flash, so
+the real `SR18` driver and the real `sr18_writer` functions run against it end to end. Powered on holding REC it
+is the boot loader instead, and takes firmware-update and recovery downloads (`sr18_download`'s format).
+
+It merges `sr18.FakeSR18`'s framing with the stub semantics of the writer tests' fake, and keeps the rules learned
+on the unit. Breaking one either raises `SimRuleBroken` (`strict=True`, for tests) or wedges the sim as the unit
+wedges (`strict=False`: no more replies until `power_cycle()`):
+
+- at most `run` (6) data pokes between two calls. This is the writer's policy, not a limit of the unit (the wedge
+  it was meant to avoid turned out to be an address, below), so breaking it does not wedge the sim. The stub's own
+  load (14 pokes back to back) and the bank latch (`dump_rom` sets it before every 16 KB piece, with no call
+  between, for 6 hours on the unit) do not count;
+- a peek or poke of the Blackfin core MMRs (>= 0xFFE00000) halts the unit;
+- a poke into 0x200210-0x20023F (live app code; measured) wedges it;
+- key code 9 (RECORD SETUP) posted through the stub freezes it;
+- the stub called before it is loaded crashes it;
+- an erase or program below the sound ROM (0x80000: boot loader, app, directory start) is refused here as a host
+  error, though the stub on the unit would do it (see `rmw_sector`; the absolute-offset stub is BACKLOG U6).
+
+The bank latch is honoured as on the unit: the stub's NOR ops take a bank-relative offset, applied to whichever bank
+is latched when the call runs, and a Note On re-latches the bank (`note_bank`), as playing a sample does.
+
+`os="1.02"` is a stock unit: it ignores the monitor command and answers nothing. `os="auto"` decides at each power
+on from the version string in the app image (NOR 0x62AF4: "V2.07" answers, anything else is silent), so a sim
+flashed with V2.07 through the boot loader starts answering after `power_cycle()`.
+
+Deterministic: nothing sleeps. `clock` (a `SimClock` unless given) advances by each message's time on a
+31250-baud line and by `op_seconds` per stub op, and by `timeout` when `recv` finds nothing, so a test can give
+the writer this clock in place of `time` and read off how long a job would take on the wire (an estimate; the
+unit's own processing time is not modelled unless `op_seconds` says so).
+"""
+from __future__ import annotations
+
+import hashlib
+import struct
+
+from . import sr18 as S
+from . import sr18_writer as W
+
+NOR_BYTES = S.FLASH_NUM_BANKS * S.FLASH_BANK_BYTES        # 32 MB
+SF_BYTES = 0x100000                                       # the serial flash (user memory), 1 MB
+RAM_BYTES = 0x600000                                      # the RAM modelled as bytes; above it, a sparse map
+APP_AT = 0x20000                                          # the app image's NOR offset (the stock update's first block)
+VERSION_AT = APP_AT + 0x42AF4                             # the version string in the app ("V2.07" on ours)
+BOOT_LOADER_END = APP_AT                                  # NOR below this is the boot loader
+WEDGE_POKES = (0x200210, 0x200240)                        # a store here stopped the monitor (19 Dec 2026, measured)
+FILESYS_AT = 0x00430000                                   # where the sim puts the filesystem record FILESYS_PTR names
+UPDATE_HEADER = (0x00, 0x00, 0x0E, 0x2D, 0x03)            # sr18_download.HEADER
+BAUD = 31250
+
+
+class SimRuleBroken(RuntimeError):
+    """The host broke a rule the unit enforces by wedging (or a host rule the sim checks); raised when strict."""
+
+
+class SimClock:
+    """A virtual clock with the two calls the writer uses from `time`: `monotonic()` and `sleep(seconds)`."""
+
+    def __init__(self, t: float = 0.0):
+        self.t = t
+
+    def monotonic(self) -> float:
+        return self.t
+
+    def sleep(self, seconds: float) -> None:
+        self.t += max(seconds, 0.0)
+
+    advance = sleep
+
+
+class SimSR18:
+    """A simulated SR-18 Port. Attributes worth reading in a test: `nor` (bytearray, 32 MB), `sf` (bytearray, 1 MB),
+    `ram` (bytearray), `bank` (latched NOR bank), `mode` ("app" | "download"), `os`, `wedged` (None or why),
+    `violations` (every rule broken), `fn_calls` ([(fn, a, b)] run through stub op 8), `poked` ([(addr, n)] wire
+    pokes), `transcript` ([("in"|"out", bytes)] when `record`), and in download mode `download_state`
+    ("ready" | "csum" | "overflow") and `download_bytes` (the loader's kB counter, in bytes)."""
+
+    MON_VER, MON_SIG = S.FakeSR18.MON_VER, S.FakeSR18.MON_SIG
+
+    def __init__(self, os: str = "V2.07", nor=None, sf=None, *, strict: bool = True, run: int = W.RUN,
+                 clock=None, op_seconds=None, record: bool = False, screen: str = "Rock 1", note_bank: int = 0x10,
+                 thru: bool = False, duplicate: bool = False):
+        self.os_setting = os
+        self.nor = bytearray(b"\xff") * NOR_BYTES
+        if nor is not None:
+            self.nor[:len(nor)] = nor
+        self.sf = bytearray(b"\xff") * SF_BYTES if sf is None else bytearray(sf)
+        self.strict, self.run_max = strict, run
+        self.clock = clock if clock is not None else SimClock()
+        self.op_seconds = dict(op_seconds or {})
+        self.record, self.transcript = record, []
+        self.screen_text, self.note_bank = screen, note_bank
+        self.thru, self.duplicate = thru, duplicate
+        self.calls: dict[int, int] = {}            # call target -> d0, for targets the sim does not model
+        self.violations: list[str] = []
+        self.fn_calls: list[tuple[int, int, int]] = []
+        self.poked: list[tuple[int, int]] = []
+        self._factory = {"drums": 10, "perc": 10, "bass": 1}
+        self._stored: dict[str, int] = {}          # the Setup as save_setup wrote it
+        self.power_cycle()
+
+    # -- power
+    def power_cycle(self, hold: str | None = None) -> None:
+        """Power off and on: RAM is lost (the stub must be loaded again), the latch is bank 0, the Setup reloads
+        from its saved copy. `hold="REC"` enters the boot loader's Download Ready instead of the app."""
+        self.ram = bytearray(RAM_BYTES)
+        self.mem: dict[int, int] = {}
+        self.bank, self.pokes_since_call, self.wedged = 0, 0, None
+        self._out: list[bytes] = []
+        self.ram[W.FILESYS_PTR:W.FILESYS_PTR + 4] = struct.pack("<I", FILESYS_AT)
+        self.ram[FILESYS_AT + 4:FILESYS_AT + 8] = struct.pack("<I", len(self.sf) // 64)
+        self.ram[W.CUR_PLAYER:W.CUR_PLAYER + 4] = struct.pack("<I", 1)
+        self.ram[W.SONG_MGR:W.SONG_MGR + 4] = struct.pack("<I", 2)
+        self.ram[W.SCREEN:W.SCREEN + 24] = self.screen_text.encode("latin1")[:24].ljust(24, b" ")
+        for name in S.LAYERS:
+            self.ram[S.channel_addr(name)] = self._stored.get(name, self._factory[name])
+        self.mode = "download" if hold == "REC" else "app"
+        self.download_state, self.download_bytes = "ready", 0
+        self.os = self.os_setting
+        if self.os == "auto":
+            self.os = "V2.07" if bytes(self.nor[VERSION_AT:VERSION_AT + 5]) == b"V2.07" else "1.02"
+
+    reboot = power_cycle
+
+    def relatch(self, bank: int) -> None:
+        """What playing a sample does to the NOR latch: point it at another bank."""
+        self.bank = bank
+
+    # -- the Port
+    def send(self, msg) -> None:
+        msg = bytes(msg)
+        self._log("in", msg)
+        self.clock.advance(len(msg) * 10 / BAUD)
+        if self.thru:
+            self._emit(msg)
+        if self.wedged:
+            return
+        if self.mode == "download":
+            self._download(msg)
+            return
+        if len(msg) == 3 and msg[0] & 0xF0 == 0x90 and msg[2]:
+            self.relatch(self.note_bank)
+            return
+        p = S.parse(msg)
+        if p is None or self.os != "V2.07":       # stock: the parser rejects 0x08 and nothing comes back
+            return
+        op, pl = p
+        if op == S.PING:
+            self._reply(S.PING | S.REPLY, [self.MON_VER, self.MON_SIG])
+        elif op == S.PEEK and len(pl) >= 7:
+            a, n = S.from_v7(pl[0:5]), S.from_v7(pl[5:7])
+            if a + max(n, 1) > S.CORE_MMR_LO:
+                return self._break(f"peek {a:#x}: the core MMRs halt the unit", wedge=True)
+            self._reply(S.PEEK | S.REPLY, [*pl[0:7], *S.nibbles(self._read(a, n))])
+        elif op == S.POKE and len(pl) >= 7:
+            self._poke(pl)
+        elif op == S.CALL and len(pl) >= 5:
+            self.pokes_since_call = 0
+            d0 = self._call(S.from_v7(pl[0:5]))
+            if d0 is not None:
+                self._reply(S.CALL | S.REPLY, S.v7(d0 & 0xFFFFFFFF, 5))
+        else:
+            self._reply(S.ERROR, [op])
+
+    def recv(self, timeout: float = 0):
+        if self._out:
+            m = self._out.pop(0)
+            self.clock.advance(len(m) * 10 / BAUD)
+            return m
+        if timeout:
+            self.clock.advance(timeout)
+        return None
+
+    # -- checks for tests and vectors
+    def nor_sha256(self) -> str:
+        return hashlib.sha256(self.nor).hexdigest()
+
+    def sf_sha256(self) -> str:
+        return hashlib.sha256(self.sf).hexdigest()
+
+    def running(self) -> bool:
+        return self.ram[W.RUNNING] != 0
+
+    # -- internals
+    def _log(self, way, msg):
+        if self.record:
+            self.transcript.append((way, msg))
+
+    def _emit(self, msg):
+        self._out.append(msg)
+        self._log("out", msg)
+
+    def _reply(self, op, payload=()):
+        m = bytes(S.frame(op, payload))
+        self._emit(m)
+        if self.duplicate:
+            self._emit(m)
+
+    def _break(self, why: str, wedge: bool) -> None:
+        self.violations.append(why)
+        if wedge:
+            self.wedged = why
+        if self.strict:
+            raise SimRuleBroken(why)
+
+    def _read(self, addr: int, n: int) -> bytes:
+        if S.FLASH_WINDOW <= addr < S.FLASH_WINDOW + S.FLASH_BANK_BYTES:
+            o = self.bank * S.FLASH_BANK_BYTES + addr - S.FLASH_WINDOW
+            return bytes(self.nor[o:o + n]) + b"\xff" * max(0, o + n - NOR_BYTES)
+        if addr + n <= RAM_BYTES:
+            return bytes(self.ram[addr:addr + n])
+        return bytes(self.ram[addr + i] if addr + i < RAM_BYTES else self.mem.get(addr + i, 0) for i in range(n))
+
+    def _write_ram(self, addr: int, data: bytes) -> None:
+        if addr + len(data) <= RAM_BYTES:
+            self.ram[addr:addr + len(data)] = data
+        else:
+            for i, b in enumerate(data):
+                if addr + i < RAM_BYTES:
+                    self.ram[addr + i] = b
+                else:
+                    self.mem[addr + i] = b
+
+    def _poke(self, pl) -> None:
+        a, n = S.from_v7(pl[0:5]), S.from_v7(pl[5:7])
+        data = S.from_nibbles(pl[7:7 + 2 * n])
+        if a + max(len(data), 1) > S.CORE_MMR_LO:
+            return self._break(f"poke {a:#x}: the core MMRs halt the unit", wedge=True)
+        if a < WEDGE_POKES[1] and a + len(data) > WEDGE_POKES[0]:
+            return self._break(f"poke {a:#x}: live app code at {WEDGE_POKES[0]:#x}; the monitor stops", wedge=True)
+        in_stub = W.FW_CODE <= a and a + len(data) <= W.FW_CODE + len(W.FLASHWRITE)
+        if not in_stub and a != S.FLASH_BANK_LATCH:
+            self.pokes_since_call += 1
+            if self.pokes_since_call > self.run_max:
+                return self._break(f"poke {a:#x}: {self.pokes_since_call} pokes without a call (at most "
+                                   f"{self.run_max})", wedge=False)
+        self.poked.append((a, len(data)))
+        if a == S.FLASH_BANK_LATCH:
+            self.bank = (int.from_bytes(data[:2], "little") >> 8) % S.FLASH_NUM_BANKS
+        elif not (0xFFC00000 <= a or 0x20000000 <= a <= 0x2FFFFFFF):     # MMRs and flash windows: dropped
+            self._write_ram(a, data)
+        self._reply(S.POKE | S.REPLY, [*pl[0:5], sum(data) & 0x7F])
+
+    def _call(self, target: int):
+        """d0 of a monitor `call`, or None when the unit stops answering."""
+        if target == S.SAVE_SETUP:
+            self._stored = {name: self.ram[S.channel_addr(name)] for name in S.LAYERS}
+            return 0
+        if target != W.FW_CODE:
+            return self.calls.get(target, 0)
+        if bytes(self.ram[W.FW_CODE:W.FW_CODE + len(W.FLASHWRITE)]) != W.FLASHWRITE:
+            self._break("called the stub before it was loaded: the unit crashes", wedge=True)
+            return None
+        code, off, src, n = struct.unpack("<IIII", self.ram[W.FW_PARAMS:W.FW_PARAMS + 16])
+        self.clock.advance(self.op_seconds.get(code, 0.0))
+        return self._stub(code, off, src, n)
+
+    def _stub(self, code: int, off: int, src: int, n: int):
+        """One FLASHWRITE op, as the stub runs it (NOR offsets relative to the latched bank)."""
+        base = self.bank * S.FLASH_BANK_BYTES + off
+        if code in (W.OP_ERASE, W.OP_PROGRAM_BUF) and base < W.SOUNDROM_LO:
+            self._break(f"stub op {code} at NOR {base:#x}: below the sound ROM", wedge=False)
+            return 0
+        if code == W.OP_ERASE:
+            s = base // W.SECTOR * W.SECTOR
+            self.nor[s:s + W.SECTOR] = b"\xff" * W.SECTOR
+        elif code == W.OP_PROGRAM_BUF:                     # NOR programming only clears bits
+            self.nor[base:base + n] = bytes(x & y for x, y in zip(self.nor[base:base + n], self._read(src, n)))
+        elif code == W.OP_COPY:
+            self._write_ram(src, bytes(self.nor[base:base + n]))
+        elif code == W.OP_HASH:
+            return W.hash16(self._read(src, n & ~1))
+        elif code == W.OP_SF_WRITE:
+            if n & W.FILL:
+                n &= ~W.FILL
+                self.sf[off:off + n] = self._read(src, W.SF_PAGE) * (n // W.SF_PAGE)
+            else:
+                self.sf[off:off + n] = self._read(src, n)
+        elif code == W.OP_SF_READ:
+            self._write_ram(src, bytes(self.sf[off:off + n]))
+        elif code == W.OP_CALL:
+            return self._fn(off, src, n)
+        return 0
+
+    def _fn(self, fn: int, a: int, b: int):
+        """A firmware function run through stub op 8: the panel's routines the writer uses."""
+        self.fn_calls.append((fn, a, b))
+        if fn == W.BROADCAST and a == W.KEY_DOWN:
+            if b in W.REFUSED_KEYS:
+                self._break(f"key code {b} posted: the unit freezes", wedge=True)
+                return None
+            if b == W.KEYS["SONG"]:
+                self.ram[W.CUR_PLAYER:W.CUR_PLAYER + 4] = self.ram[W.SONG_MGR:W.SONG_MGR + 4]
+        elif fn in (W.START, W.CONTINUE):
+            self.ram[W.RUNNING] = 1
+        elif fn == W.STOP:
+            self.ram[W.RUNNING] = 0
+        elif fn == S.SAVE_SETUP:
+            self._call(S.SAVE_SETUP)
+        return 0
+
+    # -- the boot loader (Download Ready)
+    def _download(self, msg: bytes) -> None:
+        """One update / recovery block, as the loader takes it: checksum-gated (a bad one hangs it), the 128 KB
+        sector erased when the block starts on a sector boundary, then the bytes programmed. A block that runs
+        into a new sector part-way erases it too: inferred, not read from the loader (the stock update's 192-byte
+        blocks from 0x20000 never start on 0x40000 or 0x60000, and it flashes)."""
+        if self.download_state != "ready":
+            return                                        # hung: it takes nothing more until a power cycle
+        if len(msg) < 8 or msg[0] != 0xF0 or msg[-1] != 0xF7 or tuple(msg[1:6]) != UPDATE_HEADER:
+            return
+        payload = msg[6:-1]
+        if (7 * len(payload)) % 8:
+            self.download_state = "csum"                  # a zero-padded short stream mis-decodes
+            return
+        acc = nbits = 0
+        raw = bytearray()
+        for g in payload:
+            acc = (acc << 7) | (g & 0x7F)
+            nbits += 7
+            if nbits >= 8:
+                nbits -= 8
+                raw.append((acc >> nbits) & 0xFF)
+                acc &= (1 << nbits) - 1
+        data_len = len(raw) - 11
+        if data_len > 192:
+            self.download_state = "overflow"              # overruns the receive buffer: the counter shows 0k
+            return
+        x = 0
+        for b in raw[:-1]:
+            x ^= b
+        if data_len < 0 or x != raw[-1]:
+            self.download_state = "csum"
+            return
+        addr = struct.unpack("<I", raw[data_len:data_len + 4])[0]
+        if addr < BOOT_LOADER_END:
+            self.violations.append(f"download at NOR {addr:#x}: the boot loader's own sectors")
+        for b in range(-(-addr // W.SECTOR) * W.SECTOR, addr + data_len, W.SECTOR):
+            self.nor[b:b + W.SECTOR] = b"\xff" * W.SECTOR     # a sector the block starts on or runs into
+        end = min(addr + data_len, NOR_BYTES)
+        self.nor[addr:end] = bytes(p & q for p, q in zip(self.nor[addr:end], raw[:data_len]))
+        self.download_bytes += data_len

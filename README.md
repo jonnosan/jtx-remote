@@ -207,7 +207,8 @@ a rebuild matching them byte for byte. The uploaded samples overwrite factory on
 ## Status
 
 Early (0.1). The wire protocols are proven on real hardware (see the notes repo); the CLI and the plugins are
-tested against in-repo device simulators. The optional rtmidi backend is thin and untested in CI — report issues.
+tested against in-repo device simulators (`jtxremote.devices.sr18_sim` is a wire-level SR-18: the V2.07 monitor, our flash
+stub's ops on a 32 MB NOR and the serial flash, and the boot loader's downloads). The optional rtmidi backend is thin and untested in CI — report issues.
 
 ## License
 
