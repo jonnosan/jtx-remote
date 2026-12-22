@@ -1,6 +1,6 @@
 """E-mu E4 bank files (`.E4B`, EOS 4.x) for the E6400: read, write, and build presets from samples.
 
-Layout from the EOS 4.62 code plus E-mu's own saved banks (see gear/e6400.md, "Bank chunks from the code"):
+Layout from the EOS 4.62 code plus E-mu's own saved banks (written up at https://github.com/jonnosan/jtx-undocumented-midi-details/tree/main/e6400):
 
   'FORM' <u32 size> 'E4B0', then chunks 'tag' <u32 size> <u16 index> <body>, all big-endian, no padding.
   - size = file length - 12 (E-mu's convention; 4.62 walks chunks while offset < size and reads each by its own size).
@@ -330,7 +330,7 @@ class Bank:
         chunks += [Chunk(b"E4P1", n, p if isinstance(p, bytes) else p.pack()) for n, p in sorted(self.presets.items())]
         chunks += [Chunk(b"E3S1", n, s if isinstance(s, bytes) else s.pack()) for n, s in sorted(self.samples.items())]
         # Sequences last, as EOS writes its own banks: an E4s1 body (16 + the SMF) can be odd-length, and on a
-        # floppy every sample's data must start at an even offset (BACKLOG E15, `floppy_images`).
+        # floppy every sample's data must start at an even offset (`floppy_images`).
         chunks += [Chunk(b"E4s1", n, sequence_body(*s)) for n, s in sorted(self.sequences.items())]
         return write_chunks(chunks)
 
@@ -398,7 +398,7 @@ def floppy_images(bank: bytes, name: str, kind: bytes = b"E4B0") -> list[bytes]:
     driver (0xBFBE6 header, 0xC01FE writes): block 0 = header {magic[16], name[16], u32 0 (a per-drive value,
     purpose unknown), u32 1, u32 disk number (from 1), u32 disk count, u32 size, type[4], u32 0, u32 blocks, u32 0,
     u32 0, u32 blocks}, big-endian; blocks 1-2879 = the next 1,474,048 bytes of the bank file with **its sample
-    PCM big-endian**. Both facts verified on the E6400 17 Dec 2026 (BACKLOG E15, `gear/e6400.md`): EOS writes its
+    PCM big-endian**. Both facts verified on the E6400 17 Dec 2026 : EOS writes its
     own floppies big-endian, and its raw-floppy read shifts by a byte the whole sectors of a sample whose data
     starts at an **odd** file offset (0x10DF94 drops address bit 0); even offsets load exact. So a bank with any
     sample at an odd offset is refused (`Bank.pack` puts the odd-length sequences last for this). EOS writes

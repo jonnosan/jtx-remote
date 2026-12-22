@@ -2,7 +2,7 @@
 write the samples out as WAVs for auditioning.
 
 Layout (all little-endian), as documented by emu3bm (github.com/dagargo/emu3bm, GPL-3; read for the format, no code
-taken) and checked against our library CDs (gear/e6400.md):
+taken) and checked against our library CDs:
 
 - 16-byte format tag ("EMULATOR THREE ", "EMULATOR 3X    " or "EMU SI-32 v3   "), 16-byte bank name.
 - A table of preset offsets (THREE: at 0x6C, 100 presets; 3X/ESI: at 0x17CA, 256 presets), one more entry than
@@ -193,7 +193,7 @@ def name_root(name: str) -> int | None:
 def wav_bytes(s: Sample, root: int | None = None) -> bytes:
     """A 16-bit WAV with a smpl chunk (root key, and the loop if the sample loops). A sample no preset plays has no
     root of its own: it takes the key its name ends in, else it has no smpl chunk unless it loops (root 60 then;
-    E-mu QA 14 Dec 2026, BACKLOG S17)."""
+    checked against E-mu's own library, 14 Dec 2026)."""
     loop = (s.loop_start, s.loop_end) if s.loop and s.loop_end > s.loop_start else None
     if root is None:
         root = name_root(s.name)

@@ -4,7 +4,7 @@ Monitor + Firmware capability surface the CLI drives.
 
 It takes a Port (`send(bytes)` / `recv(timeout) -> bytes | None`) and an optional `recovery` hook (`heard()` and
 `timed_out() -> str`, called around each receive) for a transport that can stall and be recovered. The studio's
-network transport and its mio4 watchdog live in the consumer (jtx-studio), not here, so jtx-remote keeps its
+network transport and its mio4 watchdog live in the consuming application, not here, so jtx-remote keeps its
 BYO-port design and zero runtime dependencies. MIDI Sample Dump uses numpy, the optional `samples` extra, loaded
 lazily; the panel/monitor/firmware verbs the CLI uses need none.
 

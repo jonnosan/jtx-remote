@@ -1,8 +1,8 @@
 """The E64's 4.63 monitor from the host: which OS it runs, and peek, poke, load, call, gates and dumps (`jtx e64mon`).
 
-4.63 is our patched build of EOS 4.62 (BACKLOG M5; gear/e6400-patch-ideas.md, "4.63 as built"; the message forms are
-`studiotools.devices.e6400`'s `mon_*`). On the unit since 17 Dec 2026 (ping, peek, poke, call and the gates measured
-there); the simulator answers as the real 4.63 code did in an emulator (tools/tests/e6400-monitor-463.json).
+4.63 is our patched build of EOS 4.62 (written up at
+https://github.com/jonnosan/jtx-undocumented-midi-details/tree/main/e6400; the message forms are in `protocol.py`). On the unit since 17 Dec 2026 (ping, peek, poke, call and the gates measured
+there); the simulator answers as the real 4.63 code did in an emulator (a recorded session).
 
 **Fast sample fetch** (`fetch_sample`, `fetcher`): the `sread` routine (`eos.SREAD_CODE`, from
 lab/e64patch/stream463.py) is uploaded into the reserved RAM and set as the `55 61` handler; it reads sound memory

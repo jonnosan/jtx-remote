@@ -1,6 +1,6 @@
 """The E64 sequencer's setup pages over the remote panel: Sequence Clock (where the cursor is, what the tempo reads,
-setting the tempo), Sequence Input (Quantize Input) and the Loop Region dialog. BACKLOG E1; read on the unit
-14 Dec 2026. The Loop Region part (BACKLOG E11) is written from one screen of the dialog and is untested on the unit.
+setting the tempo), Sequence Input (Quantize Input) and the Loop Region dialog. Read on the unit
+14 Dec 2026. The Loop Region part is written from one screen of the dialog and is untested on the unit.
 
 The page (Master > Sequencer F5 > Setup F3 > Clock F2) has five fields:
 
@@ -290,7 +290,7 @@ def quantize_off(e, log=print) -> None:
 #     Loop Region : Off | On                       soft keys: Cancel F1, AllTime F3, Set F6
 #     Start Time  : 0001:01:0000    (bar : beat : tick)
 #     End Time    : 0001:01:0000
-# UNTESTED ON THE UNIT (BACKLOG E11). Known from the unit: the one screen of 14 Dec 2026 (Off, the cursor on Loop
+# UNTESTED ON THE UNIT. Known from the unit: the one screen of 14 Dec 2026 (Off, the cursor on Loop
 # Region, both times 0001:01:0000) and, from 11 Dec, that Inc on Loop Region gives On, that two Downs from there reach
 # End Time's bar, that Inc and Dec step it and that F6 sets it. Not known: what "On" looks like (anything that isn't
 # "Off" is read as On), how the cursor shows on a time (taken to be the same inverted box, over one of the three

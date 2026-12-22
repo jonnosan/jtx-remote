@@ -369,7 +369,7 @@ class FakeSR18:
             self.mem[channel_addr(name)] = self._stored.get(name, self._factory[name])
         self._out.clear()
 
-    # default-refused poke regions (mirrors the monitor's safety policy; see gear/sr18-patch-m1.md K5)
+    # default-refused poke regions (mirrors the monitor's safety policy; written up at https://github.com/jonnosan/jtx-undocumented-midi-details/tree/main/sr18)
     @staticmethod
     def _refused(addr: int) -> bool:
         return (0xFFC00000 <= addr <= 0xFFFFFFFF            # peripheral MMRs (SPI, UART, …)

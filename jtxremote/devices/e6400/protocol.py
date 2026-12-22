@@ -173,7 +173,7 @@ SOLO = {"off": 0, "multi_trigger": 1, "melody_last": 2, "melody_low": 3, "melody
         "synth_low": 6, "synth_high": 7, "fingered_glide": 8}
 
 
-# ---- the 4.63 monitor (our patched build of EOS 4.62; gear/e6400-patch-ideas.md, "4.63 as built")
+# ---- the 4.63 monitor (our patched build of EOS 4.62; written up at https://github.com/jonnosan/jtx-undocumented-midi-details/tree/main/e6400)
 # `F0 18 21 dd 55 60 op ... F7`. Numbers are 7-bit, multi-byte ones LSB first; addresses are cut to 24 bits. A reply
 # carries op | 0x40 (`55 60 40` answers a ping); `55 60 7F op` is an error; the unit ignores ops 40-7F, so a reply
 # looped back to its MIDI IN is dropped. Stock 4.62 ignores all of it. Untested on the unit.
@@ -237,7 +237,7 @@ def mon_reply(m, device):
 
 # ---- 4.63: fast sound-memory read ("sread"), a routine the host uploads into the reserved RAM and sets as the
 # `55 61` handler (gate 0); nothing is flashed. Built and emulated by lab/e64patch/stream463.py (its --hex is the
-# bytes below); measured on the unit 17 Dec 2026: 2,635 bytes/s, about 6.5x MIDI Sample Dump. gear/e6400.md, "Sample
+# bytes below); measured on the unit 17 Dec 2026: 2,635 bytes/s, about 6.5x MIDI Sample Dump. the E6400 write-up, "Sample
 # memory over the host port".
 #   55 61 a0..a4 n0..n2           read n bytes (1-16384) of sound memory from byte address a
 #   -> 55 61 40 k0 k1 <packed>    block k: 252 bytes (the last: the rest), 7 bytes packed as 8 (a top-bits byte first)
@@ -297,7 +297,7 @@ def sread_reply(m, device):
         return kind, None
     return None
 
-# ---- the rack's front-panel keys by name (remote panel `40` key codes; gear/e6400.md, "The rack's button codes",
+# ---- the rack's front-panel keys by name (remote panel `40` key codes; the E6400 write-up, "The rack's button codes",
 # from the key table and Panel Test's names). Keys 81-87, 97 and 103 are unused; 0x15-0x50 are keyboard notes.
 KEYS = {"preset_manage": 88, "sample_manage": 89, "preset_edit": 90, "sample_edit": 91, "master": 92, "disk": 93,
         "exit": 94, "assign1": 95, "assign2": 96, "assign3": 99, "audition": 101,

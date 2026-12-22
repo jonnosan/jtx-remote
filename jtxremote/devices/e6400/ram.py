@@ -1,5 +1,5 @@
 """Small E64 banks built over MIDI: generated single-cycle waveforms sent as MIDI Sample Dumps, then presets set up
-parameter by parameter with the editor SysEx (gear/e6400-sysex.md). No drive needed; the result lives in the E64's
+parameter by parameter with the editor SysEx (written up at https://github.com/jonnosan/jtx-undocumented-midi-details/tree/main/e6400). No drive needed; the result lives in the E64's
 RAM, so it's reloaded after a power cycle. Bank files: jtx/e64banks/*.toml (`jtx e64load NAME`).
 
 A bank file:
@@ -308,7 +308,7 @@ def record_sequence(e: E64, seq: dict, log=print) -> None:
     dialog: On, bar 1 to bar 1 + bars (both through `seqclock`, which presses Inc and Dec only on a field the screen
     shows the cursor on); MMC Record Strobe, the notes, MMC Record Exit. The E64's own tempo (120 in a new bank) is
     used, so the notes are played at it. The key-by-key version was checked on the unit 11 Dec 2026; this one, of
-    14 Dec, only against the test fake (BACKLOG E11)."""
+    14 Dec, only against the test fake."""
     steps = parse_pattern(seq["pattern"])
     bars, bpm = len(steps) // 16, seq.get("tempo", 120)
     _retry(e.open)

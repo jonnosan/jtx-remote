@@ -38,7 +38,7 @@ TRIGGER_MARGIN_S = 0.3                # waited past Length, for the threshold tr
 ARM_SETTLE_S = 2.0                    # after Arm, before the note: notes 0.15 s and sometimes 1 s after Arm were missed
                                       # (11 Dec 2026), and an armed E64 that never triggers stops answering SysEx (see prep())
 
-# Driving the E64's sampling screens remotely (EOS 4.62, worked out on the unit 11 Dec 2026; gear/e6400.md,
+# Driving the E64's sampling screens remotely (EOS 4.62, worked out on the unit 11 Dec 2026; the E6400 write-up,
 # "Remote sampling"). Sample Manage (key 89) → New (F3) opens Create Sample with the cursor on Thresh. Its fields:
 # down from Thresh: Input, Monitor, ADC Gain; right from Thresh: Source, then down: Length, Trig Key. Values move
 # with Dec/Inc (114/115) and stop at their ends, so each is set by stepping to its minimum and then up a known
