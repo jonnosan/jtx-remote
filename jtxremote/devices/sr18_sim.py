@@ -19,6 +19,10 @@ wedges (`strict=False`: no more replies until `power_cycle()`):
 - an erase or program below the sound ROM (0x80000: boot loader, app, directory start) through the v1 stub is
   refused here as a host error, though the v1 stub on the unit would do it (see `rmw_sector`).
 
+The panel is modelled only as far as the tests need: the PLAY and STOP keys (and the transport routines START,
+CONTINUE, STOP) set the running flag, and the screen buffer then reads PLAYING_TEXT while running and `screen`
+while stopped. Other keys are recorded in `fn_calls` and change nothing but SONG (song mode).
+
 The bank latch is honoured as on the unit: the v1 stub's NOR ops take a bank-relative offset, applied to whichever
 bank is latched when the call runs, and a Note On re-latches the bank (`note_bank`), as playing a sample does.
 
@@ -57,6 +61,7 @@ from . import sr18_writer as W
 NOR_BYTES = S.FLASH_NUM_BANKS * S.FLASH_BANK_BYTES        # 32 MB
 SF_BYTES = 0x100000                                       # the serial flash (user memory), 1 MB
 RAM_BYTES = 0x600000                                      # the RAM modelled as bytes; above it, a sparse map
+PLAYING_TEXT = "BEAT 001"                                  # the sim's screen while running (a model, see _show)
 APP_AT = 0x20000                                          # the app image's NOR offset (the stock update's first block)
 VERSION_AT = APP_AT + 0x42AF4                             # the version string in the app ("V2.07" on ours)
 BOOT_LOADER_END = APP_AT                                  # NOR below this is the boot loader
@@ -135,7 +140,7 @@ class SimSR18:
         self.ram[FILESYS_AT + 4:FILESYS_AT + 8] = struct.pack("<I", len(self.sf) // 64)
         self.ram[W.CUR_PLAYER:W.CUR_PLAYER + 4] = struct.pack("<I", 1)
         self.ram[W.SONG_MGR:W.SONG_MGR + 4] = struct.pack("<I", 2)
-        self.ram[W.SCREEN:W.SCREEN + 24] = self.screen_text.encode("latin1")[:24].ljust(24, b" ")
+        self._show()
         for name in S.LAYERS:
             self.ram[S.channel_addr(name)] = self._stored.get(name, self._factory[name])
         self.ram[S.PRODUCT_BYTE] = 1 if self.product == "xr20" else 0     # the app's start-up product probe
@@ -146,6 +151,16 @@ class SimSR18:
             self.os = "V2.07" if bytes(self.nor[VERSION_AT:VERSION_AT + 5]) == b"V2.07" else "1.02"
 
     reboot = power_cycle
+
+    def _show(self) -> None:
+        """The screen buffer as the sim draws it: `screen_text` while stopped, PLAYING_TEXT while running. A model
+        for tests, not the unit's own layout (only its first 16 characters have been read on a unit)."""
+        text = PLAYING_TEXT if self.ram[W.RUNNING] else self.screen_text
+        self.ram[W.SCREEN:W.SCREEN + 24] = text.encode("latin1")[:24].ljust(24, b" ")
+
+    def _run(self, on: bool) -> None:
+        self.ram[W.RUNNING] = 1 if on else 0
+        self._show()
 
     def garble(self, nor_off: int) -> None:
         """Flip one byte of the next peek reply that covers NOR `nor_off` (the NOR itself is unchanged)."""
@@ -366,10 +381,14 @@ class SimSR18:
                 return None
             if b == W.KEYS["SONG"]:
                 self.ram[W.CUR_PLAYER:W.CUR_PLAYER + 4] = self.ram[W.SONG_MGR:W.SONG_MGR + 4]
+            elif b == W.KEYS["PLAY"]:
+                self._run(True)
+            elif b == W.KEYS["STOP"]:
+                self._run(False)
         elif fn in (W.START, W.CONTINUE):
-            self.ram[W.RUNNING] = 1
+            self._run(True)
         elif fn == W.STOP:
-            self.ram[W.RUNNING] = 0
+            self._run(False)
         elif fn == S.SAVE_SETUP:
             self._call(S.SAVE_SETUP)
         return 0

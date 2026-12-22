@@ -517,7 +517,7 @@ def screen(dev, rest, out):
 def press(dev, rest, out):
     pos, _, _ = _parse(rest, valopts=())
     if not pos:
-        raise SystemExit("usage: sr18 press KEY   (SONG, STOP, PLAY, DRUMSET, ... or a key code)")
+        raise SystemExit("usage: sr18 press KEY   (a name in sr18_writer.KEYS: SONG, STOP, PLAY, PAD1, NUM5, ... or a key code)")
     p = _panel(dev, out)
     p.press(int(pos[0], 0) if pos[0][:1].isdigit() else pos[0])
     import time

@@ -30,7 +30,8 @@ Its op numbers, return codes and refusals are modelled in `sr18_sim`.
   does, without RESTORE mode at the panel), 0xFF over the rest, read back and hashed. Power-cycle to mount it.
 - **Panel**: screen text at 0x42EB30; keys posted as the main loop does (key-down 0x200000 / key-up 0x200001 with
   the app's key code, row*8 + column + 1); transport by direct call of the panel's own routines, so the song runs
-  on the unit's tempo with no MIDI clock.
+  on the unit's tempo with no MIDI clock. `KEYS` names every key of the panel (the data wheel is an encoder, not a
+  key); only `TESTED_KEYS` have been seen to work on a unit.
 
 RAM: the SDRAM is 2 MB per 4 MB bank, and the upper half of each bank mirrors the lower (read from the code: the
 boot loader tests only the lower 2 MB of each, and every buffer and heap stops there; not yet seen on the unit).
@@ -678,8 +679,24 @@ def restore(d, syx: bytes, log=print):
 BROADCAST, KEY_DOWN, KEY_UP = 0xFFA09A8C, 0x200000, 0x200001
 SCREEN, RUNNING, CUR_PLAYER, SONG_MGR = 0x0042EB30, 0x0042EE54, 0x0042EE84, 0x0042EF2C
 LOCATE, START, STOP, CONTINUE = 0x000153A0, 0x00015276, 0x0001530E, 0x0001534E
-KEYS = {"SONG": 0x02, "DRUMSET": 0x0A, "EFFECTS": 0x11, "ERASE": 0x12, "STOP": 0x13, "PLAY": 0x14, "SAVE": 0x18,
-        "SYSSET": 0x19, "REC": 0x29}
+# The panel's key codes are the firmware's key indices (the boot loader's key-name table, read off line; names only
+# here). One name per code. Codes 49 (START) and 50 (COUNT) are the footswitch inputs, not keys, so they are not
+# here. The loader's table names 19 PLAY and 20 STOP; on the app 19 stopped a playing unit, so 19 is STOP here and
+# 20 PLAY (20 untested). TESTED_KEYS are the codes seen to do what their name says on a unit; the rest are untested.
+KEYS = {
+    "PRESET": 1, "SONG": 2,                                    # SONG: the PATTERN/SONG key
+    "NUM1": 3, "NUM2": 4, "NUM3": 5, "NUM4": 6, "NUM5": 7,
+    "DEC": 8, "RECSET": 9, "DRUMSET": 10,                      # RECSET: RECORD SETUP, refused (REFUSED_KEYS)
+    "NUM6": 11, "NUM7": 12, "NUM8": 13, "NUM9": 14, "NUM0": 15,
+    "INC": 16, "EFFECTS": 17, "ERASE": 18, "STOP": 19, "PLAY": 20, "A": 21, "B": 22, "FILL": 23,
+    "SAVE": 24, "SYSSET": 25, "PAGE_RIGHT": 26,                # SAVE: SAVE/COPY; SYSSET: SYSTEM SETUP
+    "PAD7": 27, "PAD8": 28, "PAD9": 29, "PAD10": 30, "PAD11": 31, "PAD12": 32,
+    "STEPEDIT": 33, "PAGE_LEFT": 34,
+    "PAD1": 35, "PAD2": 36, "PAD3": 37, "PAD4": 38, "PAD5": 39, "PAD6": 40,
+    "REC": 41, "TAP": 42, "DRUM": 43, "PERC": 44, "BASS": 45, "PATPLAY": 46, "ROLL": 47, "MUTE": 48,
+}
+KEY_NAMES = {v: k for k, v in KEYS.items()}
+TESTED_KEYS = frozenset({2, 10, 17, 18, 19, 24, 25, 41})
 REFUSED_KEYS = {0x09}                  # RECORD SETUP: froze the unit, twice
 
 

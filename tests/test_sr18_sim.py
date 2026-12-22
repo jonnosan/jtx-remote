@@ -517,3 +517,17 @@ def test_an_xr20_takes_a_sector_write_and_a_restore(tmp_path, monkeypatch):
     W.restore(d, b"".join(f.restore_messages(blocks)), **QUIET)
     assert bytes(sim.sf[:len(b"".join(blocks))]) == b"".join(blocks)
     assert not sim.violations
+
+
+def test_panel_keys_on_the_sim(monkeypatch):
+    d, sim = unit()
+    monkeypatch.setattr(W, "time", sim.clock)
+    p = W.Panel(d)
+    assert p.screen() == "Rock 1" and not p.running()
+    p.press("PLAY")
+    assert p.running() and p.screen() == M.PLAYING_TEXT
+    p.press("STOP")
+    assert not p.running() and p.screen() == "Rock 1"
+    p.press(W.KEYS["PAD3"])                                   # recorded, changes nothing here
+    assert (W.BROADCAST, W.KEY_DOWN, 37) in sim.fn_calls and (W.BROADCAST, W.KEY_UP, 37) in sim.fn_calls
+    assert p.screen() == "Rock 1" and not sim.violations

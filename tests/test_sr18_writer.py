@@ -344,3 +344,16 @@ def test_cli_write_options():
     assert C._write_opts({"--stub": "V2", "--put-back": "3"}) == (W.V2, 3)
     with pytest.raises(SystemExit):
         C._write_opts({"--stub": "v3"})
+
+
+def test_the_key_table():
+    assert len(W.KEYS) == 48 and sorted(W.KEYS.values()) == list(range(1, 49))   # one name per code, 1..48
+    assert {k: W.KEYS[k] for k in ("SONG", "DRUMSET", "EFFECTS", "ERASE", "STOP", "PLAY", "SAVE", "SYSSET", "REC")} == \
+        {"SONG": 2, "DRUMSET": 10, "EFFECTS": 17, "ERASE": 18, "STOP": 19, "PLAY": 20, "SAVE": 24, "SYSSET": 25,
+         "REC": 41}
+    assert W.KEYS["PAD1"] == 35 and W.KEYS["PAD7"] == 27 and W.KEYS["NUM0"] == 15 and W.KEYS["MUTE"] == 48
+    assert W.KEY_NAMES[19] == "STOP" and W.TESTED_KEYS <= set(W.KEYS.values()) and 20 not in W.TESTED_KEYS
+    assert W.REFUSED_KEYS == {9} and W.KEYS["RECSET"] == 9
+    p = W.Panel(Fake())
+    with pytest.raises(W.WriteError, match="frozen"):
+        p.press("recset")
