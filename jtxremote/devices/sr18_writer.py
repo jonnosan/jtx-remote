@@ -1,5 +1,7 @@
 """Writing an SR-18 on the V2.07 monitor, with nobody at the unit: the sound-ROM sample bank (`install`), the user
-data (`restore`), back to the factory sound ROM (`factory_rom`), and the remote panel (screen, keys, transport).
+data (`restore`), back to the factory sound ROM (`factory_rom`), the check that it is factory with no dump at hand
+(`check_factory`, against a known set's sector hashes: `sr18_factory`), and the remote panel (screen, keys,
+transport).
 
 All of it runs a small RAM stub of ours (`FLASHWRITE`, 656 bytes, poked to 0x425D00 and run by the monitor's
 `call`; parameters at 0x426000). Its ops: 0 erase a 128 KB NOR sector, 3 program a RAM buffer into it, 4 copy a
@@ -422,6 +424,19 @@ def install(d, dump_dir, upload_dir, keymaps, log=print, was=(), stub=V1, put_ba
     log(f"done in {time.monotonic() - t0:.0f} s. The unit plays the new samples after a power-cycle.")
 
 
+def sound_rom_hashes(d, stub=V1, progress=None) -> dict:
+    """sector base -> the unit's hash16 of it, for every sound-ROM sector (SOUNDROM_LO up to NOR_END), the stub
+    loaded already: what `factory_rom` compares with a dump and `check_factory` with a known factory set.
+    `progress(k, n)` after each sector."""
+    sectors = range(SOUNDROM_LO, NOR_END, SECTOR)
+    hashes = {}
+    for k, s in enumerate(sectors, 1):
+        hashes[s] = nor_hash(d, s, stub=stub)
+        if progress:
+            progress(k, len(sectors))
+    return hashes
+
+
 def factory_rom(d, dump_dir, go=False, log=print, was=(), stub=V1, put_back=0, allow=()):
     """Every sound-ROM sector that differs from the dump is put back to it (`was`: as in `install`; otherwise read
     back first). `go=False`: report only. With `go`, more than `put_back` sectors that neither an earlier build
@@ -431,7 +446,7 @@ def factory_rom(d, dump_dir, go=False, log=print, was=(), stub=V1, put_back=0, a
     known, earlier = known_images(dump_dir, was), known_sectors(dump_dir, was)
     load_writer(d, stub)
     t0 = time.monotonic()
-    hashes = {s: nor_hash(d, s, stub=stub) for s in range(SOUNDROM_LO, NOR_END, SECTOR)}
+    hashes = sound_rom_hashes(d, stub)
     bad = [s for s, h in hashes.items() if h != hash16(reader.read(s, SECTOR))]
     log(f"{len(bad)} sound-ROM sector(s) differ from the dump ({time.monotonic() - t0:.0f} s)")
     if go:
@@ -443,6 +458,31 @@ def factory_rom(d, dump_dir, go=False, log=print, was=(), stub=V1, put_back=0, a
     if stub is V1:
         d.select_bank(0)
     return bad
+
+
+def check_factory(d, table=None, stub=V1, log=print, progress=None) -> dict:
+    """Is the unit's sound ROM factory? Each sound-ROM sector hashed on the unit (`sound_rom_hashes`, as
+    `factory_rom` does) against a known factory set's hashes (`table`: a `sr18_factory.FactorySet`; by default
+    SOUNDROM V1.04, one unit's dump), so no dump is needed. Read only. The check before going back to stock 1.02,
+    which has no monitor: after it the sound ROM can no longer be put back.
+
+    Returns {"matches": every sector is the set's, "differ": [sector bases that are not], "unknown": most sectors
+    differ, so this is another sound ROM (another version, or another unit's banks), not edits to this one}."""
+    from . import sr18_factory as FT
+    fs = FT.SOUNDROM_V104 if table is None else table
+    sectors = range(SOUNDROM_LO, NOR_END, SECTOR)
+    if len(fs.hashes) != len(sectors):
+        raise WriteError(f"{fs.name}: {len(fs.hashes)} sector hashes, the sound ROM has {len(sectors)}")
+    load_writer(d, stub)
+    t0 = time.monotonic()
+    hashes = sound_rom_hashes(d, stub, progress)
+    if stub is V1:
+        d.select_bank(0)
+    differ = [s for s, want in zip(sectors, fs.hashes) if hashes[s] != want]
+    unknown = 2 * len(differ) > len(sectors)
+    log(f"{len(sectors) - len(differ)} of {len(sectors)} sound-ROM sectors match {fs.name}"
+        f"{'; most differ: not this sound ROM' if unknown else ''} ({time.monotonic() - t0:.0f} s)")
+    return {"matches": not differ, "differ": differ, "unknown": unknown}
 
 
 # ---- reading the factory sound ROM (the way back) ---------------------------------------------------------------

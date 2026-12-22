@@ -6,6 +6,7 @@
     sr18 build-recovery DUMP_DIR FLASH_ADDR OUT.syx                                (offline, no device)
     sr18 send-recovery RECOVERY.syx                                                (port; unit in Download Ready)
     sr18 bank build WAV_DIR --dump DUMP --out OUT_DIR                              (offline, no device)
+    sr18 check-factory [--dump OWN_DUMP]                                           (read-only, port; V2.07)
 
 Wired in through `SR18.cli_verbs()`; the decoding is `sr18_soundrom.SoundRom`, driven live by `SR18.read_flash`.
 `--detail` reads each sample's header (rate / length / loop); `--usage` maps sounds<->samples and kits.
@@ -234,10 +235,13 @@ def firmware_build(dev, rest, out):
 
 def firmware_send(dev, rest, out):
     """Stream a firmware update to a unit in Download Ready: only Alesis' stock 1.02 or the V2.07 build (by SHA-256),
-    so a wrong file can't be sent by accident."""
-    pos, _, _ = _parse(rest, valopts=())
+    so a wrong file can't be sent by accident. Stock 1.02 is sent only after `check-factory` passes on the unit
+    (still running V2.07), since stock has no monitor and the sound ROM can't be put back after it; then it asks
+    for Download Ready. `--rom-not-factory-ok` sends it anyway and says what stays."""
+    pos, flags, vals = _parse(rest, valopts=("--dump", "--stub", "--put-back"))
     if not pos:
-        raise SystemExit("usage: jtx-remote --port NAME sr18 firmware-send FILE.syx  (unit in Download Ready)")
+        raise SystemExit("usage: jtx-remote --port NAME sr18 firmware-send FILE.syx  (unit in Download Ready)\n"
+                         "       stock 1.02: [--dump OWN_DUMP] [--rom-not-factory-ok]  (unit running V2.07 first)")
     import hashlib
 
     from . import sr18_firmware as FW
@@ -246,9 +250,93 @@ def firmware_send(dev, rest, out):
     if what is None:
         sha = hashlib.sha256(syx).hexdigest()
         raise SystemExit(f"refused: {pos[0]} is neither stock 1.02 nor V2.07 (SHA-256 {sha[:16]}...)")
+    if what == "stock 1.02":
+        _before_stock(dev, flags, vals, out)
     out(f"sending {what} ({len(FW.D.split_messages(syx))} messages) — do not touch the unit or the cable")
     n = FW.stream_update(dev.port, syx, progress=lambda k, t: out(f"  {k}/{t}"))
     out(f"sent {n} messages. The unit writes as it receives; when its display settles, power-cycle it.")
+
+
+ROM_LOST = ("Stock 1.02 has no monitor: after it, the sound ROM can't be checked or rewritten over MIDI. Every sample "
+            "and keymap a bank or song wrote stays in the sound ROM (its factory samples are gone, and the factory "
+            "sounds and kits that used them play the new ones) until the unit runs V2.07 again "
+            "(firmware-send V2.07, then factory-rom --dump YOUR_DUMP --go).")
+
+
+def _factory_set(vals, out):
+    """The set check-factory compares with: the unit's own dump (`--dump`, after the safety-copy gate) or the
+    known SOUNDROM V1.04."""
+    from . import sr18_factory as FT
+    if vals.get("--dump"):
+        _safety_copy(vals["--dump"], "check-factory", out)
+        return FT.table_from_dump(vals["--dump"])
+    return FT.SOUNDROM_V104
+
+
+def _check_report(fs, rep, out):
+    """Print a check-factory report; returns whether it passed."""
+    if rep["matches"]:
+        out(f"the sound ROM is factory: all {len(fs.hashes)} sectors match {fs.name}.")
+        return True
+    if rep["unknown"]:
+        out(f"this unit's sound ROM isn't {fs.name} ({len(rep['differ'])} of {len(fs.hashes)} sectors differ): "
+            f"another sound-ROM version or another unit's banks, not edits. Compare it with this unit's own dump: "
+            f"--dump YOUR_DUMP.")
+        return False
+    shown = " ".join(f"{s:#x}" for s in rep["differ"][:32]) + (" ..." if len(rep["differ"]) > 32 else "")
+    out(f"{len(rep['differ'])} sound-ROM sector(s) differ from {fs.name}: {shown}\n"
+        f"Put them back first, while the unit runs V2.07:  sr18 factory-rom --dump YOUR_DUMP --go  "
+        f"(it needs this unit's own dump). After stock 1.02 they can't be.")
+    return False
+
+
+def check_factory(dev, rest, out):
+    """Hash every sound-ROM sector on the unit (V2.07) and compare with the known factory set, or with --dump DIR
+    (this unit's own dump). Read only. Exits non-zero unless the sound ROM is factory."""
+    _, _, vals = _parse(rest, valopts=("--dump", "--stub", "--put-back"))
+    from . import sr18_writer as W
+    stub, _ = _write_opts(vals)
+    fs = _factory_set(vals, out)
+    rep = W.check_factory(_unit(dev, out), fs, stub=stub, log=out,
+                          progress=lambda k, n: out(f"  {k}/{n} sectors") if k % 21 == 0 else None)
+    if not _check_report(fs, rep, out):
+        raise SystemExit("not factory" + (": unknown sound ROM" if rep["unknown"] else ""))
+
+
+def _wait_for_enter(prompt):
+    """The pause between the check and the send (the user puts the unit in Download Ready); tests replace it."""
+    input(prompt)
+
+
+def _before_stock(dev, flags, vals, out):
+    """The gate before stock 1.02: the unit must answer as V2.07 and its sound ROM pass check-factory, then the user
+    puts it in Download Ready. `--rom-not-factory-ok` lets it through, saying what stays."""
+    from . import sr18_writer as W
+    override = "--rom-not-factory-ok" in flags
+    stub, _ = _write_opts(vals)
+    fs = _factory_set(vals, out)
+    dev.reply_timeout = 2.0
+    out("stock 1.02 has no monitor, so first the sound ROM is checked on the unit (it must be running V2.07)")
+    state = W.wait_for_monitor(dev, W.MONITOR_WARMUP)
+    if state[0] != "ok":
+        if not override:
+            raise SystemExit(
+                "refused: the unit doesn't answer as V2.07, so its sound ROM can't be checked before stock 1.02.\n"
+                "Switch it on normally (not in Download Ready), run this again: it checks the sound ROM, then asks "
+                "for Download Ready.\nIf it already runs stock 1.02, or the cable is the trouble and you accept the "
+                "risk, add --rom-not-factory-ok.")
+        out(f"--rom-not-factory-ok: the sound ROM was not checked (no V2.07 answer). {ROM_LOST}")
+        return
+    rep = W.check_factory(dev, fs, stub=stub, log=out,
+                          progress=lambda k, n: out(f"  {k}/{n} sectors") if k % 21 == 0 else None)
+    if not _check_report(fs, rep, out):
+        if not override:
+            raise SystemExit("refused: stock 1.02 not sent, the sound ROM is not factory. "
+                             "--rom-not-factory-ok sends it anyway.")
+        lost = "an unknown sound ROM" if rep["unknown"] else f"sector(s) {', '.join(f'{s:#x}' for s in rep['differ'])}"
+        out(f"--rom-not-factory-ok: sending stock 1.02 over {lost}. {ROM_LOST}")
+    _wait_for_enter("Now put the unit in Download Ready: switch it off, hold REC while switching it on until the "
+                    "screen says \"Download Ready\", then press Enter here (Ctrl-C to stop) ")
 
 
 def _unit(dev, out, warmup=None):
@@ -451,6 +539,7 @@ def verbs():
         "send-recovery": (True, send_recovery),
         "firmware-build": (False, firmware_build),
         "firmware-send": (True, firmware_send),
+        "check-factory": (True, check_factory),
         "bank": (False, bank),
         "install": (None, install),
         "factory-rom": (True, factory_rom),

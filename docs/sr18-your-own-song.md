@@ -185,11 +185,17 @@ jtx-remote --port "MIDI" sr18 factory-rom --dump my-sr18-dump/ --was work/my-son
 sectors are ones it can account for (`--was` each build you installed); without `--was` it lists them and stops,
 and `--put-back N` accepts that many.
 
-Then hold REC at power-on for `Download Ready` and send Alesis' own file:
+Then, with the unit switched on normally (still V2.07), send Alesis' own file:
 
 ```sh
 jtx-remote --port "MIDI" sr18 firmware-send ld32-app-1.02.syx
 ```
+
+It first checks the sound ROM is factory (`sr18 check-factory`: every sector hashed on the unit against the
+SOUNDROM V1.04 hashes kept in the code, from one unit's dump; other versions untested, `--dump my-sr18-dump/` compares
+with your own dump instead), because stock 1.02 has no monitor and the sound ROM can't be put back after it. Only then
+does it ask you to hold REC at power-on for `Download Ready` and press Enter. `--rom-not-factory-ok` skips the
+refusal and prints what stays.
 
 For factory user data as well, switch on holding **SAVE/COPY + ERASE** (the SR-18's factory reset).
 

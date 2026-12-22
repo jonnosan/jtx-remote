@@ -105,7 +105,7 @@ jtx-remote pyramid flash-help
 applies our delta, and checks the result. It does not touch the device; you flash it yourself the normal way, and
 your stock image is always your way back. No manufacturer firmware is distributed here. The SR-18's `firmware-build` works the
 same way, and `firmware-send` sends only that build or Alesis' stock file, to a unit you have put in its boot
-loader's download mode.
+loader's download mode (stock only after `check-factory` passes: see "Back to stock 1.02").
 
 ## Bank and disk files (a library, not a CLI)
 
@@ -216,8 +216,27 @@ The flash writer: `install` and `factory-rom` use the RAM stub that has written 
 offsets in the flash bank the host latched; playing a sample re-latches the bank, so keep the sequencer stopped
 and other MIDI sources unplugged while it runs. `--stub v2` uses a newer stub that takes absolute offsets, latches
 the bank itself with interrupts masked, and refuses anything below the sound ROM. **v2 is untested on a unit**
-(proved only in an instruction-level simulator), so it is used only when asked for. The way back to stock firmware is `firmware-send` with
-Alesis' own `ld32-app-1.02.syx`.
+(proved only in an instruction-level simulator), so it is used only when asked for.
+
+### Back to stock 1.02
+
+The way back to stock firmware is `firmware-send` with Alesis' own `ld32-app-1.02.syx`. Stock 1.02 has no monitor,
+so after it the sound ROM can't be checked or rewritten over MIDI: any sample a bank or song wrote stays there until
+the unit runs V2.07 again. So the sound ROM is checked first, with no dump needed:
+
+```sh
+jtx-remote --port "MIDI" sr18 check-factory                    # each of the 252 sectors hashed on the unit (V2.07)
+jtx-remote --port "MIDI" sr18 firmware-send ld32-app-1.02.syx  # unit switched on normally: checks, then asks for Download Ready
+```
+
+`check-factory` compares the unit's hash of each 128 KB sector with a table of the factory hashes kept in the code
+(`jtxremote/devices/sr18_factory_v104.py`: 252 hashes and the SHA-256 of the dump they came from; no ROM bytes). That
+table is **SOUNDROM V1.04, from one unit's dump**; other sound-ROM versions are untested, and banks can differ between
+units. If most sectors differ, it reports an unknown sound ROM rather than edits: then compare with your own dump
+(`--dump MY_SR18_DUMP/`). Sectors that differ are put back with `sr18 factory-rom --dump MY_SR18_DUMP/ --go`, before
+the revert. `firmware-send` sends stock 1.02 only after the check passes (it also takes `--dump`), and refuses a unit
+that doesn't answer as V2.07; `--rom-not-factory-ok` sends it anyway and prints what stays in the sound ROM. The
+table is made by `python -m jtxremote.devices.sr18_factory DUMP_DIR` from a complete dump.
 
 Everything song-specific is in the song file (`songs/*.toml`): the source, its licence and credit, and any
 measured value you want to pin. The files under `songs/` are free to share. "Deck the Halls B" is Kevin MacLeod's
