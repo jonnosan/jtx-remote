@@ -30,6 +30,11 @@ def test_frame_and_parse_both_headers():
     assert S.parse([0xF0, 0x47, 0x6E, 0x08, 0x40, 0x01, 0x4D, 0xF7]) == (0x40, [0x01, 0x4D])
     assert S.parse([0xF0, 0x00, 0x00, 0x0E, 0x2D, 0x07, 0x00, 0xF7]) is None   # stock 0x07, not ours
     assert S.parse([0xF0, 0x7E, 0x00, 0xF7]) is None
+    # the XR20 header is two bytes shorter: its shortest messages (a ping, an error reply) are 6 and 7 bytes
+    assert S.parse([0xF0, 0x47, 0x6E, 0x08, 0x00, 0xF7]) == (0x00, [])
+    assert S.parse([0xF0, 0x47, 0x6E, 0x08, 0x7F, 0x01, 0xF7]) == (0x7F, [0x01])
+    assert S.parse([0xF0, 0x47, 0x6E, 0x08, 0xF7]) is None
+    assert S.parse([0xF0, 0x00, 0x00, 0x0E, 0x2D, 0x08, 0xF7]) is None
 
 
 # ---- driver over the sim -------------------------------------------------------------------------------------
@@ -691,6 +696,14 @@ def test_identify_no_answer_raises():
     d, _ = dev(os="1.02")
     with pytest.raises(S.SR18Error):
         d.identify()
+
+
+def test_an_xr20_error_reply_is_read_as_one():
+    """An XR20-header ERROR reply is 7 bytes; it is a refusal, not silence."""
+    from jtxremote.devices import sr18_sim as M
+    sim = M.SimSR18(product="xr20")
+    sim.send(bytes([0xF0, 0x47, 0x6E, 0x08, 0x05, 0xF7]))           # an op V2.07 does not know
+    assert sim.recv(0) == bytes([0xF0, 0x47, 0x6E, 0x08, 0x7F, 0x05, 0xF7])
 
 
 def test_cli_identify(monkeypatch):

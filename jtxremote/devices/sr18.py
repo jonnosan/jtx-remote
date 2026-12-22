@@ -153,11 +153,11 @@ def header_of(msg):
 def parse(msg):
     """`(op, payload)` for one of our replies/requests, or None. Accepts both the SR-18 and XR20 headers."""
     m = list(msg)
-    if len(m) < 8 or m[0] != 0xF0 or m[-1] != 0xF7:
+    if len(m) < 6 or m[0] != 0xF0 or m[-1] != 0xF7:
         return None
-    if m[1:6] == [0x00, 0x00, 0x0E, 0x2D, MON_CMD]:          # SR-18: F0 00 00 0E 2D 08 <op> …
+    if len(m) >= 8 and m[1:6] == [0x00, 0x00, 0x0E, 0x2D, MON_CMD]:     # SR-18: F0 00 00 0E 2D 08 <op> …
         return m[6], m[7:-1]
-    if m[1:4] == [0x47, 0x6E, MON_CMD]:                      # XR20: F0 47 6E 08 <op> …
+    if m[1:4] == [0x47, 0x6E, MON_CMD]:                      # XR20: F0 47 6E 08 <op> … (6 bytes at the least)
         return m[4], m[5:-1]
     return None
 
