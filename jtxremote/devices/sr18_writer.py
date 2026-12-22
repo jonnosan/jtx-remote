@@ -339,6 +339,16 @@ def known_images(dump_dir, builds) -> dict:
     return out
 
 
+def known_sectors(dump_dir, builds) -> dict:
+    """sector base -> [image], for every sector of the given earlier builds: what a run of one of them that stopped
+    part-way may have left there (the foreign-dump guard's pieces)."""
+    out = {}
+    for up, km in builds:
+        for sabs, img in plan_install(dump_dir, up, km)[1]:
+            out.setdefault(sabs, []).append(img)
+    return out
+
+
 def _base(d, sabs, known, stub=V1):
     return known.get(nor_hash(d, sabs, stub=stub)) or peek_sector(d, sabs, stub=stub)
 
@@ -368,18 +378,20 @@ def _refuse_foreign(unknown, put_back, verb):
         unknown)
 
 
-def install(d, dump_dir, upload_dir, keymaps, log=print, was=(), stub=V1, put_back=0):
+def install(d, dump_dir, upload_dir, keymaps, log=print, was=(), stub=V1, put_back=0, allow=()):
     """Write the bank into the sound ROM. Any sector of the sound ROM that differs from both the dump and this
     plan (an earlier song's) is put back to the dump first, so nothing of it is left playing; `was` names the
     earlier builds, so their sectors are recognised by hash instead of read back.
 
     The foreign-dump guard: before anything is written, every sector that differs from the dump must be
     explained: this plan's image, an earlier build's (`was`), or a stopped run of either (or of the dump). More than
-    `put_back` unexplained sectors raise `ForeignDump` listing them, and nothing is written.
+    `put_back` unexplained sectors raise `ForeignDump` listing them, and nothing is written. `allow`: sectors a
+    write-ahead journal of this unit records as erased and never verified (a power cut or a failed verify can leave
+    a piece that is none of those): they are not counted.
 
     `stub`: V1 (default) or V2 (absolute offsets; UNTESTED ON A UNIT)."""
     reader, plan, edits = plan_install(dump_dir, upload_dir, keymaps)
-    known = known_images(dump_dir, was)
+    known, earlier = known_images(dump_dir, was), known_sectors(dump_dir, was)
     load_writer(d, stub)
     target = dict(plan)
     t0 = time.monotonic()
@@ -390,8 +402,8 @@ def install(d, dump_dir, upload_dir, keymaps, log=print, was=(), stub=V1, put_ba
         h = hashes[sabs] = nor_hash(d, sabs, stub=stub)
         if h != hash16(reader.read(sabs, SECTOR)) and (sabs not in target or h != hash16(target[sabs])):
             stale.append(sabs)
-    wants = {s: [reader.read(s, SECTOR)] + ([target[s]] if s in target else []) for s in stale}
-    unknown = [s for s in stale if not _explained(d, s, hashes[s], known, wants[s], stub)]
+    wants = {s: [reader.read(s, SECTOR)] + ([target[s]] if s in target else []) + earlier.get(s, []) for s in stale}
+    unknown = [s for s in stale if s not in allow and not _explained(d, s, hashes[s], known, wants[s], stub)]
     _refuse_foreign(unknown, put_back, "install")
     todo = [s for s, img in plan if nor_hash(d, s, stub=stub) != hash16(img)]
     log(f"  {len(todo)} sector(s) to write, {len([s for s in stale if s not in target])} of an earlier song to put "
@@ -410,19 +422,21 @@ def install(d, dump_dir, upload_dir, keymaps, log=print, was=(), stub=V1, put_ba
     log(f"done in {time.monotonic() - t0:.0f} s. The unit plays the new samples after a power-cycle.")
 
 
-def factory_rom(d, dump_dir, go=False, log=print, was=(), stub=V1, put_back=0):
+def factory_rom(d, dump_dir, go=False, log=print, was=(), stub=V1, put_back=0, allow=()):
     """Every sound-ROM sector that differs from the dump is put back to it (`was`: as in `install`; otherwise read
     back first). `go=False`: report only. With `go`, more than `put_back` sectors that neither an earlier build
-    (`was`) nor a stopped run explains raise `ForeignDump` before anything is written (see `install`)."""
+    (`was`) nor a stopped run (of putting back, or of one of those builds) explains raise `ForeignDump` before
+    anything is written; `allow` as in `install`."""
     reader = DumpReader(dump_dir)
-    known = known_images(dump_dir, was)
+    known, earlier = known_images(dump_dir, was), known_sectors(dump_dir, was)
     load_writer(d, stub)
     t0 = time.monotonic()
     hashes = {s: nor_hash(d, s, stub=stub) for s in range(SOUNDROM_LO, NOR_END, SECTOR)}
     bad = [s for s, h in hashes.items() if h != hash16(reader.read(s, SECTOR))]
     log(f"{len(bad)} sound-ROM sector(s) differ from the dump ({time.monotonic() - t0:.0f} s)")
     if go:
-        unknown = [s for s in bad if not _explained(d, s, hashes[s], known, [reader.read(s, SECTOR)], stub)]
+        unknown = [s for s in bad if s not in allow
+                   and not _explained(d, s, hashes[s], known, [reader.read(s, SECTOR)] + earlier.get(s, []), stub)]
         _refuse_foreign(unknown, put_back, "factory-rom")
         for s in [x for x in bad if x != TOC_SECTOR] + [x for x in bad if x == TOC_SECTOR]:
             rmw_sector(d, s, reader.read(s, SECTOR), _base(d, s, known, stub), log, stub=stub)
@@ -552,21 +566,24 @@ SF_PAGE, FILL = 256, 0x80000000
 FILESYS_PTR = 0x0042EBE0               # -> the filesystem; +4 its block count (64 B blocks)
 
 
-def restore_image(syx: bytes) -> tuple[int, bytes]:
-    """(blocks, image padded to a 256 B page) from a restore `.syx`, checked as the unit would."""
+def restore_image(syx: bytes, fs_blocks: int | None = None) -> tuple[int, bytes]:
+    """(blocks, image padded to a 256 B page) from a restore `.syx`, checked as the unit would (`fs_blocks`: the
+    unit's filesystem size in 64 B blocks; the 1 MB user memory's by default)."""
     from ..formats import sr18file as F
     msgs, i = [], 0
     while i < len(syx):
-        j = syx.index(0xF7, i)
+        j = syx.find(0xF7, i)
+        if j < 0:
+            raise WriteError("not an SR-18 restore file (bytes after its last message)")
         msgs.append(syx[i:j + 1])
         i = j + 1
     cmds = [F.command(m) for m in msgs]
-    if cmds[0] != F.HEADER or cmds[-1] != F.END or any(c != F.DATA for c in cmds[1:-1]):
+    if not cmds or cmds[0] != F.HEADER or cmds[-1] != F.END or any(c != F.DATA for c in cmds[1:-1]):
         raise WriteError("not an SR-18 restore file")
     blocks = F.dump_blocks(msgs)
     if F.end_count(msgs[-1]) != len(blocks):
         raise WriteError("its end message's count is not its packet count")
-    bad = F.check_image(blocks)
+    bad = F.check_image(blocks, F.FS_BLOCKS if fs_blocks is None else fs_blocks)
     if bad:
         raise WriteError("the unit would free part of it: " + "; ".join(bad[:4]))
     img = b"".join(blocks)
@@ -580,6 +597,7 @@ def restore(d, syx: bytes, log=print):
     total = struct.unpack("<I", d.peek(fs + 4, 4))[0] * 64
     if total not in (0x100000, 0x20000) or len(img) > total:
         raise WriteError(f"unexpected user memory size {total:#x}, or the image is too big")
+    restore_image(syx, total // 64)        # again against this unit's own filesystem size (a 128 KB unit's)
     load_writer(d)
     t0 = time.monotonic()
     ff = FF_PAGE_AT

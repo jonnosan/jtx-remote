@@ -196,6 +196,53 @@ def test_a_foreign_dump_is_refused_and_a_stopped_run_is_not(monkeypatch):
     assert bytes(u.nor[new:new + SECTOR]) == bytes(target)
 
 
+def test_a_journalled_part_written_sector_is_allowed_and_a_stopped_earlier_build_is_explained(monkeypatch):
+    """A piece a power cut or a failed verify left as neither the target's nor erased is foreign to the piece check:
+    `allow` (the journal's part-written sectors) lets the run carry on there, and only there. A stopped run of an
+    earlier build named with `was` is explained by that build's pieces, in install and factory_rom alike."""
+    dump = _dump()
+    new = W.SOUNDROM_LO + SECTOR
+    target = bytearray(dump[new:new + SECTOR])
+    target[3] ^= 0xFF
+    target[W.STAGE + 3] ^= 0xFF
+    live = bytearray(dump)
+    live[new:new + SECTOR] = b"\xff" * SECTOR
+    live[new:new + W.STAGE] = target[:W.STAGE]
+    live[new + W.STAGE + 10] = 0x00                             # a piece half-programmed
+    monkeypatch.setattr(W, "plan_install", lambda *a: (Reader(dump), [(new, bytes(target))], [(0, b"", "sample")]))
+    monkeypatch.setattr(W, "NOR_END", NOR_SIZE)
+    u = Fake(live)
+    with pytest.raises(W.ForeignDump) as e:
+        W.install(u, "dump", "up", "km", log=lambda *_: None)
+    assert e.value.sectors == [new] and bytes(u.nor) == bytes(live)
+    with pytest.raises(W.ForeignDump):
+        W.install(u, "dump", "up", "km", log=lambda *_: None, allow=[new + SECTOR])
+    W.install(u, "dump", "up", "km", log=lambda *_: None, allow=[new])
+    assert bytes(u.nor[new:new + SECTOR]) == bytes(target)
+
+    # an earlier build (plan_install of it gives `target` at `new`), stopped after its first piece
+    live = bytearray(dump)
+    live[new:new + SECTOR] = b"\xff" * SECTOR
+    live[new:new + W.STAGE] = target[:W.STAGE]
+    monkeypatch.setattr(W, "DumpReader", lambda _: Reader(dump))
+    u = Fake(live)
+    with pytest.raises(W.ForeignDump):                          # without `was`: its first piece is unexplained
+        W.factory_rom(u, "dump", go=True, log=lambda *_: None)
+    W.factory_rom(u, "dump", go=True, log=lambda *_: None, was=[("earlier", "km")])
+    assert bytes(u.nor) == dump
+
+
+def test_restore_checks_the_image_against_the_units_own_filesystem_size():
+    blocks = f.allocate({(f.SETUP, 0): f.setup_file(None)})
+    syx = b"".join(f.restore_messages(blocks))
+    assert W.restore_image(syx)[0] == len(blocks)
+    assert W.restore_image(syx, 2048)[0] == len(blocks)
+    with pytest.raises(W.WriteError, match="bytes after its last message"):
+        W.restore_image(syx + b"\x00\x01")
+    with pytest.raises(W.WriteError, match="not an SR-18 restore file"):
+        W.restore_image(b"")
+
+
 def _restore_syx():
     blocks = f.allocate({(f.SETUP, 0): f.setup_file(None)})
     return b"".join(f.restore_messages(blocks)), b"".join(blocks)

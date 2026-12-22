@@ -208,8 +208,9 @@ Without `--go`, `install` and `restore` only check their files and print the pla
 any sector an earlier song left (name that song's build folder with `--was`), and
 `sr18 factory-rom --dump MY_SR18_DUMP/ --go` puts the whole sound ROM back. Each sector is checked on the unit by
 hash before it is erased and after it is written. Both first check that every sector that differs from the dump is
-accounted for (this build, a `--was` build, or a stopped run); otherwise the dump may be another unit's, so they stop
-and list the sectors (`--put-back N` accepts N of them).
+accounted for (this build, a `--was` build, or a stopped run of either); otherwise the dump may be another unit's, so
+they stop and list the sectors (`--put-back N` accepts N of them; from Python, `allow=` names sectors a write-ahead
+journal of this unit saw erased and never verified, which a power cut can leave holding neither image).
 
 The flash writer: `install` and `factory-rom` use the RAM stub that has written every sector so far, which takes
 offsets in the flash bank the host latched; playing a sample re-latches the bank, so keep the sequencer stopped
