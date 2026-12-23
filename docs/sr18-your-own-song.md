@@ -167,9 +167,11 @@ jtx-remote --port "MIDI" sr18 press PAD1     # any panel key by name or code
 The key names are `sr18_writer.KEYS` (the firmware's own key numbers): SONG, DRUMSET, EFFECTS, ERASE, SAVE, SYSSET
 and REC have been tried on a unit, and PLAY (the PLAY (PAUSE) key, code 19) pauses a playing unit (whether it starts
 a stopped one is untested); the rest (STOP, code 20, the pads, NUM0-NUM9, DEC/INC, PAGE_LEFT/PAGE_RIGHT and so on)
-are untested. `sr18 play` and `sr18 stop` don't press keys: they call the unit's own transport routines. RECSET (RECORD SETUP) is refused: it froze the unit twice. The likely cause is that the writer then
-sat over the tables RECORD SETUP's first page jumps through (read from the code). The writer has moved since, but
-the key stays refused until it has been tried on a unit.
+are untested. `sr18 play` and `sr18 stop` don't use the PLAY or STOP key: they call the unit's own transport
+routines (`sr18 play` presses SONG first when the unit is not in song mode). RECSET (RECORD SETUP) is refused: it
+froze the unit twice. The likely cause is that the writer then sat over the tables RECORD SETUP's first page jumps
+through (read from the code). The writer has moved since, but the key stays refused until it has been tried on a
+unit.
 
 In Python, `Panel.key_down(key)` and `Panel.key_up(key)` send a key's down and up alone, so a key can be held while
 others are pressed (a chord). They refuse what `press` refuses. A held key as a modifier (MUTE held while BASS is
