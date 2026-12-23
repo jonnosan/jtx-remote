@@ -274,3 +274,93 @@ def test_a_failed_check_peek_lets_the_key_go():
     d.peek = real
     sim.settle()
     assert idle(sim) == BOOT_IDLE and not vk.held and not sim.violations
+
+
+@pytest.mark.parametrize("order", [("MUTE", "TAP", "DRUM"), ("DRUM", "MUTE", "TAP"), ("TAP", "DRUM", "MUTE")])
+def test_three_keys_in_one_row_let_go_in_any_order(order):
+    d, sim, vk = unit()
+    for k in ("MUTE", "TAP", "DRUM"):
+        vk.key_down(k)
+    assert idle(sim)[5] == 0xFF & ~0x80 & ~0x02 & ~0x04
+    left = {"MUTE", "TAP", "DRUM"}
+    for k in order:
+        vk.key_up(k)
+        left.discard(k)
+        want = 0xFF
+        for o in left:
+            want &= ~(1 << K.where(K.KEYS[o])[1]) & 0xFF
+        assert idle(sim)[5] == want
+    sim.settle()
+    assert idle(sim) == BOOT_IDLE and not vk.held and not sim.violations
+
+
+def test_a_lost_flip_reply_and_a_failed_restore_are_not_forgotten():
+    # the flip lands but its reply is lost, and the restore right after fails too: the key stays counted as held,
+    # so press tries again at once, and release_all after that
+    d, sim, vk = unit()
+    real = d.poke
+    n = [0]
+
+    def flaky(addr, data):
+        n[0] += 1
+        if n[0] == 1:
+            real(addr, data)
+            raise S.SR18Error("no poke reply")
+        if n[0] in (2, 3, 4):                                              # the restore, then press's two
+            raise S.SR18Error("unit silent")                               # (not stored)
+        real(addr, data)
+
+    d.poke = flaky
+    with pytest.raises(S.SR18Error):
+        vk.press("MUTE")
+    assert idle(sim)[5] == 0x7F and 48 in vk.held                          # still flipped, and still counted
+    vk.release_all()
+    sim.settle()
+    assert idle(sim) == BOOT_IDLE and not vk.held
+
+
+def test_an_auto_repeat_key_is_not_held_into_its_repeat_by_a_lost_reply():
+    d, sim, vk = unit()
+    d.reply_timeout = 1.0
+    seen = []
+    real_peek, real_poke = d.peek, d.poke
+
+    def peek(addr, n):
+        if K.BITMAP <= addr < K.BITMAP + 8:
+            seen.append(addr)
+        return real_peek(addr, n)
+
+    def poke(addr, data):
+        seen.append(d.reply_timeout)
+        return real_poke(addr, data)
+
+    d.peek, d.poke = peek, poke
+    with vk.holding("TAP"):
+        vk.press("INC")
+    sim.settle()
+    assert sim.tempo == 121 and [e for e in sim.key_events if e[0] == 16] == [(16, "down"), (16, "up")]
+    assert seen == [1.0, K.BITMAP + 5, K.QUICK_REPLY, K.QUICK_REPLY, 1.0]  # no bitmap read while INC is down
+    assert d.reply_timeout == 1.0 and idle(sim) == BOOT_IDLE
+
+
+def test_release_all_keeps_going_past_an_interrupt():
+    d, sim, vk = unit()
+    vk.key_down("MUTE")
+    vk.key_down("PLAY")
+    real = d.poke
+    n = [0]
+
+    def poke(addr, data):
+        n[0] += 1
+        if n[0] == 1:
+            raise KeyboardInterrupt
+        real(addr, data)
+
+    d.poke = poke
+    with pytest.raises(KeyboardInterrupt):
+        vk.release_all()
+    assert list(vk.held) == [K.KEYS["PLAY"]]                               # PLAY (last held) was tried first
+    assert idle(sim)[5] == 0xFF and idle(sim)[2] == 0xFB
+    d.poke = real
+    vk.release_all()
+    assert idle(sim) == BOOT_IDLE

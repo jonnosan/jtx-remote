@@ -192,9 +192,11 @@ The rules the tool keeps (`sr18_keys`):
   until it is restarted, and a real press of it reads as a release). `sr18 release-keys` writes the boot value FF
   back to those rows;
 - it waits 20 ms after a key goes down and 50 ms after it is let go before the next change;
-- every path lets go of every key it holds, errors included;
+- every path lets go of every key it holds, errors included: a key counts as held from just before its byte goes
+  out until putting it back has been answered, so a lost reply leaves it counted and the next let-go puts it back;
 - INC, DEC and the two PAGE keys repeat when held about half a second, so `press` holds them at most 300 ms unless
-  asked (`repeat=True`), and they can't be the held keys of a chord;
+  asked (`repeat=True`), and they can't be the held keys of a chord. While one is down nothing waits long on a reply:
+  its pokes use a 150 ms reply timeout and `press` doesn't read the held bitmap for it;
 - RECSET (RECORD SETUP, code 9) is refused: it froze the unit twice. The likely cause is that the writer then sat
   over the tables RECORD SETUP's first page jumps through (read from the code). The writer has moved since, but the
   key stays refused until it has been tried on a unit.

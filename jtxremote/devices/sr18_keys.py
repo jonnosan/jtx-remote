@@ -36,7 +36,11 @@ The rules, all kept here:
 - RECORD SETUP (9) is refused (it froze the unit, twice, under an older writer; untested since), as is anything that
   is not one of the panel's 48 codes;
 - INC (16), DEC (8), PAGE_RIGHT (26) and PAGE_LEFT (34) auto-repeat when held about 400-500 ms: holding one longer
-  than `REPEAT_SAFE` (300 ms), or with `key_down`, needs `repeat=True`;
+  than `REPEAT_SAFE` (300 ms), or with `key_down`, needs `repeat=True`. While one is down nothing waits on a reply
+  longer than `QUICK_REPLY` (its pokes use that reply timeout when the driver has one, and `press` reads no held
+  bitmap for it), so a lost reply cannot hold it into its repeat;
+- a key is counted as held from just before its flip goes out, and stays counted until a restore of its row has been
+  answered: a flip or restore whose reply was lost is put back again by `release_all`, never forgotten;
 - only the idle bytes are ever poked: never the held bitmap or the last-reported state (a poke there makes the main
   loop send a spurious key event), never the raw rows.
 
@@ -64,6 +68,7 @@ RELEASE_WAIT = 0.050             # after a restore, before the next change (>= 4
 PRESS_HOLD = 0.030               # how long `press` holds a key down
 REPEAT_SAFE = 0.300              # an auto-repeat key held longer than this needs repeat=True
 REPEATS_AFTER = 0.400            # about when an auto-repeat key starts repeating (400-500 ms on the unit)
+QUICK_REPLY = 0.150              # the reply timeout for the pokes of an auto-repeat key (a reply takes ~10 ms)
 
 # The panel's key codes are the firmware's key indices (the boot loader's key-name table, read off line; the app
 # numbers them the same way: bit = code - 1). One name per code. Codes 49 (START) and 50 (COUNT) are the footswitch
@@ -162,13 +167,23 @@ class VirtualKeys:
                 b &= ~(1 << col) & 0xFF
         return b
 
-    def _put(self, row: int, held) -> None:
-        self.d.poke(IDLE + row, bytes([self._row_byte(row, held)]))
+    def _put(self, row: int, held, quick: bool = False) -> None:
+        data = bytes([self._row_byte(row, held)])
+        if not quick or not hasattr(self.d, "reply_timeout"):
+            self.d.poke(IDLE + row, data)
+            return
+        was = self.d.reply_timeout                 # an auto-repeat key: a lost reply must not hold it into its repeat
+        self.d.reply_timeout = min(was, QUICK_REPLY)
+        try:
+            self.d.poke(IDLE + row, data)
+        finally:
+            self.d.reply_timeout = was
 
     # -- keys
-    def key_down(self, key, repeat: bool = False) -> int:
+    def key_down(self, key, repeat: bool = False, verify: bool | None = None) -> int:
         """Make `key` read as held (its idle bit cleared), then wait `FLIP_WAIT`. Returns its code. An auto-repeat key
-        (INC, DEC, the PAGE keys) needs `repeat=True` here, since how long it stays held is up to the caller."""
+        (INC, DEC, the PAGE keys) needs `repeat=True` here, since how long it stays held is up to the caller. `verify`
+        (default: the layer's) peeks the held bitmap after the wait."""
         code = code_of(key)
         if code in AUTO_REPEAT and not repeat:
             raise KeyRefused(f"{KEY_NAMES[code]} auto-repeats when held about {REPEATS_AFTER * 1000:.0f} ms: hold it with "
@@ -178,19 +193,22 @@ class VirtualKeys:
         if not self.held:
             self.read_idle()
         row = where(code)[0]
-        after = set(self.held) | {code}
+        quick = code in AUTO_REPEAT
+        # counted as held before the poke goes out: if the flip lands but its reply is lost, and putting the row back
+        # fails too, the key stays counted, so release_all puts it back later (never a byte flipped and forgotten)
+        self.held[code] = self.clock.monotonic()
         try:
-            self._put(row, after)
+            self._put(row, self.held, quick)
         except BaseException:
             # the poke may have landed (a lost reply): put the row back as it was, then report the first error
             self.clock.sleep(FLIP_WAIT)
             with contextlib.suppress(Exception):
-                self._put(row, self.held)
+                self._put(row, set(self.held) - {code}, quick)
+                del self.held[code]
             self.clock.sleep(RELEASE_WAIT)
             raise
-        self.held[code] = self.clock.monotonic()
         self.clock.sleep(FLIP_WAIT)
-        if self.verify:
+        if self.verify if verify is None else verify:
             try:
                 seen = self.d.peek(BITMAP + row, 1)[0] >> where(code)[1] & 1
             except BaseException:
@@ -205,12 +223,13 @@ class VirtualKeys:
 
     def key_up(self, key) -> None:
         """Put `key`'s idle bit back (from the read), then wait `RELEASE_WAIT` (the key-up comes 30 ms later). A key
-        not held by this layer is left alone."""
+        not held by this layer is left alone. If the poke fails the key stays counted as held (`release_all` tries
+        again)."""
         code = code_of(key)
         if code not in self.held:
             return
         rest = set(self.held) - {code}
-        self._put(where(code)[0], rest)
+        self._put(where(code)[0], rest, code in AUTO_REPEAT)
         del self.held[code]
         self.clock.sleep(RELEASE_WAIT)
 
@@ -221,7 +240,7 @@ class VirtualKeys:
         for code in sorted(self.held, key=self.held.get, reverse=True):
             try:
                 self.key_up(code)
-            except Exception as e:           # keep going: every other row still gets its restore
+            except BaseException as e:       # keep going (even past Ctrl-C): every other row still gets its restore
                 first = first or e
         if first is not None:
             raise first
@@ -237,12 +256,18 @@ class VirtualKeys:
                             f"{REPEATS_AFTER * 1000:.0f} ms): at most {REPEAT_SAFE * 1000:.0f} ms, or repeat=True")
         if code in self.held:
             raise KeyRefused(f"{KEY_NAMES[code]} is held already")
+        # an auto-repeat key: no held-bitmap read while it is down (a lost reply would hold it a whole reply timeout)
         try:
-            self.key_down(code, repeat=True)
+            self.key_down(code, repeat=True, verify=False if code in AUTO_REPEAT else None)
             if hold > FLIP_WAIT:
                 self.clock.sleep(hold - FLIP_WAIT)
         finally:
-            self.key_up(code)
+            try:
+                self.key_up(code)
+            except BaseException:
+                if code not in self.held:
+                    raise
+                self.key_up(code)                  # once more at once (the driver has resynced); else release_all
 
     @contextlib.contextmanager
     def holding(self, *keys, repeat: bool = False):
@@ -263,7 +288,7 @@ class VirtualKeys:
             for c in reversed(mine):
                 try:
                     self.key_up(c)
-                except Exception as e:
+                except BaseException as e:
                     first = first or e
             if first is not None:
                 raise first
