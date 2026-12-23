@@ -5,6 +5,7 @@ import struct
 
 import pytest
 
+from jtxremote.devices import sr18_keys as K
 from jtxremote.devices import sr18_writer as W
 from jtxremote.formats import sr18file as f
 
@@ -27,6 +28,7 @@ class Fake:
         self.ram[W.CUR_PLAYER:W.CUR_PLAYER + 4] = struct.pack("<I", 1)
         self.ram[W.SONG_MGR:W.SONG_MGR + 4] = struct.pack("<I", 2)
         self.ram[W.SCREEN:W.SCREEN + 6] = b"Rock 1"
+        self.ram[K.IDLE:K.IDLE + 8] = bytes([0xFF] * 6 + [0, 0])
 
     def version(self):
         return (7, 1)
@@ -48,6 +50,13 @@ class Fake:
     def poke(self, addr, data):
         if data:
             self.poked.append((addr, len(data)))
+        if K.IDLE <= addr < K.IDLE + K.ROWS:            # a key through the idle bytes: its held bit, SONG's mode
+            row = addr - K.IDLE
+            self.ram[addr] = data[0]
+            self.ram[K.BITMAP + row] = ~data[0] & 0xFF
+            if row == 0 and not data[0] & 0x02:
+                self.ram[W.CUR_PLAYER:W.CUR_PLAYER + 4] = self.ram[W.SONG_MGR:W.SONG_MGR + 4]
+            return
         self.run += 1
         assert self.run <= W.RUN, "more than RUN pokes without a call"
         if data:
@@ -388,4 +397,4 @@ def test_the_key_table():
     for bad in (0, 49, 50, 9 + 0x100, -247, 2**32 + 9, 9.0, True, "9", "nokey", "__class__"):
         with pytest.raises(W.WriteError):
             p.press(bad)
-    assert not [c for c in p.d.fn_calls if c[0] == W.BROADCAST]          # nothing was posted
+    assert not [c for c in p.d.fn_calls if c[0] == W.BROADCAST] and not p.d.poked     # nothing was sent

@@ -11,6 +11,7 @@ import pytest
 from jtxremote.devices import sr18 as S
 from jtxremote.devices import sr18_download as D
 from jtxremote.devices import sr18_firmware as F
+from jtxremote.devices import sr18_keys as K
 from jtxremote.devices import sr18_sim as M
 from jtxremote.devices import sr18_soundrom as SR
 from jtxremote.devices import sr18_writer as W
@@ -519,6 +520,7 @@ def test_an_xr20_takes_a_sector_write_and_a_restore(tmp_path, monkeypatch):
 
 
 def test_panel_keys_on_the_sim(monkeypatch):
+    """Panel keys go through the idle bytes (no writer is loaded for them), as the unit takes a finger."""
     d, sim = unit()
     monkeypatch.setattr(W, "time", sim.clock)
     p = W.Panel(d)
@@ -534,30 +536,36 @@ def test_panel_keys_on_the_sim(monkeypatch):
     p.press("STOP")                                           # STOP stays stopped
     assert not p.running()
     p.press(W.KEYS["PAD3"])                                   # recorded, changes nothing here
-    assert (W.BROADCAST, W.KEY_DOWN, 37) in sim.fn_calls and (W.BROADCAST, W.KEY_UP, 37) in sim.fn_calls
+    sim.settle()
+    assert (37, "down") in sim.key_events and (37, "up") in sim.key_events
     assert p.screen() == "Rock 1" and not sim.violations
+    assert not p.loaded and not sim.fn_calls                  # no writer, no call
+    assert bytes(sim.ram[K.IDLE:K.IDLE + 8]) == bytes([0xFF] * 6 + [M.FOOTSWITCH_AT_BOOT, 0])
 
 
 def test_panel_key_down_and_up_alone(monkeypatch):
-    """key_down and key_up each send one broadcast (a held key, then letting go); press is the two in turn. The
-    refusals of press hold for both, before anything is sent."""
+    """key_down holds a key (a real held bit) until key_up; MUTE held, then DRUM pressed, toggles the drum mute. The
+    refusals hold for both, before anything is sent."""
     d, sim = unit()
     monkeypatch.setattr(W, "time", sim.clock)
     p = W.Panel(d)
-    at = len(sim.fn_calls)
     p.key_down("MUTE")
-    assert sim.fn_calls[at:] == [(W.BROADCAST, W.KEY_DOWN, 48)]
-    p.key_down(W.KEYS["BASS"])
-    p.key_up("bass")
+    assert sim.ram[K.BITMAP + 5] == 0x80 and sim.ram[K.IDLE + 5] == 0x7F
+    p.press("DRUM")
     p.key_up(48)
-    assert sim.fn_calls[at:] == [(W.BROADCAST, W.KEY_DOWN, 48), (W.BROADCAST, W.KEY_DOWN, 45),
-                                 (W.BROADCAST, W.KEY_UP, 45), (W.BROADCAST, W.KEY_UP, 48)]
-    at = len(sim.fn_calls)
-    for fn in (p.key_down, p.key_up):
+    sim.settle()
+    assert sim.ram[K.MUTES] == 1 and sim.ram[K.IDLE + 5] == 0xFF and sim.ram[K.BITMAP + 5] == 0
+    p.chord("MUTE", "DRUM")
+    sim.settle()
+    assert sim.ram[K.MUTES] == 0
+    poked = len(sim.poked)
+    for fn in (p.key_down, p.key_up, p.press):
         for bad in (9, "RECSET", "recset", 0, 49, 9 + 0x100, -247, 9.0, True, "9", "nokey", "__class__"):
             with pytest.raises(W.WriteError):
                 fn(bad)
-    assert sim.fn_calls[at:] == [] and not sim.violations
+    with pytest.raises(W.WriteError, match="auto-repeat"):
+        p.key_down("INC")
+    assert len(sim.poked) == poked and not sim.violations and not sim.fn_calls
     assert W.Panel.code_of("pad1") == 35 and W.Panel.code_of(20) == 20
 
 

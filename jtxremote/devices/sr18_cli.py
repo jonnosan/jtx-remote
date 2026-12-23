@@ -8,6 +8,7 @@
     sr18 bank build WAV_DIR --dump DUMP --out OUT_DIR                              (offline, no device)
     sr18 check-factory [--dump OWN_DUMP]                                           (read-only, port; V2.07)
     sr18 identify                                                                  (read-only, port; V2.07)
+    sr18 press KEY / sr18 chord HELD... KEY / sr18 release-keys                    (port; V2.07; idle key bytes)
 
 Wired in through `SR18.cli_verbs()`; the decoding is `sr18_soundrom.SoundRom`, driven live by `SR18.read_flash`.
 `--detail` reads each sample's header (rate / length / loop); `--usage` maps sounds<->samples and kits.
@@ -514,15 +515,60 @@ def screen(dev, rest, out):
     out(f"[{p.screen()}]  {'running' if p.running() else 'stopped'}")
 
 
+def _key_arg(k):
+    return int(k, 0) if k[:1].isdigit() else k
+
+
 def press(dev, rest, out):
+    """One key pressed through the idle key bytes (no writer, no call): down, about 30 ms, up."""
     pos, _, _ = _parse(rest, valopts=())
-    if not pos:
-        raise SystemExit("usage: sr18 press KEY   (a name in sr18_writer.KEYS: SONG, STOP, PLAY, PAD1, NUM5, ... or a key code)")
+    if len(pos) != 1:
+        raise SystemExit("usage: sr18 press KEY   (a name in sr18_keys.KEYS: SONG, STOP, PLAY, PAD1, NUM5, ... or a key code)")
+    from . import sr18_keys as K
+    from . import sr18_writer as W
     p = _panel(dev, out)
-    p.press(int(pos[0], 0) if pos[0][:1].isdigit() else pos[0])
-    import time
-    time.sleep(0.4)
+    try:
+        p.press(_key_arg(pos[0]))
+    except (W.WriteError, K.StuckKey) as e:
+        raise SystemExit(f"not sent: {e}")
+    finally:
+        p.release_all()
+    p.clock.sleep(0.4)
     out(f"[{p.screen()}]  {'running' if p.running() else 'stopped'}")
+
+
+def chord(dev, rest, out):
+    """Hold every key but the last, press the last, let go: `sr18 chord MUTE DRUM` toggles the drum layer's mute."""
+    pos, _, _ = _parse(rest, valopts=())
+    if len(pos) < 2:
+        raise SystemExit("usage: sr18 chord HELD... KEY   (e.g. MUTE DRUM: MUTE held, DRUM pressed, MUTE let go)")
+    from . import sr18_keys as K
+    from . import sr18_writer as W
+    p = _panel(dev, out)
+    before = p.keys.mutes()
+    try:
+        p.chord(*[_key_arg(k) for k in pos])
+    except (W.WriteError, K.StuckKey) as e:
+        raise SystemExit(f"not sent: {e}")
+    finally:
+        p.release_all()
+    p.clock.sleep(0.1)
+    after = p.keys.mutes()
+    mutes = "  mutes (drum perc bass) " + " ".join(f"{b}" for b in after)
+    if after != before:
+        mutes += f" (were {' '.join(str(b) for b in before)})"
+    untested = [k for k in pos if K.code_of(_key_arg(k)) not in K.VIRTUAL_TESTED]
+    out(f"[{p.screen()}]  {'running' if p.running() else 'stopped'}{mutes}")
+    if untested:
+        out(f"untested on a unit through the idle bytes: {', '.join(untested)}")
+
+
+def release_keys(dev, rest, out):
+    """For a unit an earlier run left with a key held through its idle bytes: put the boot value back."""
+    from . import sr18_keys as K
+    p = _panel(dev, out)
+    was = p.keys.clear_stuck()
+    out(f"let go: {', '.join(K.KEY_NAMES[c] for c in was)}" if was else "no key was held through the idle bytes")
 
 
 def play(dev, rest, out):
@@ -564,6 +610,8 @@ def verbs():
         "restore": (None, restore),
         "screen": (True, screen),
         "press": (True, press),
+        "chord": (True, chord),
+        "release-keys": (True, release_keys),
         "play": (True, play),
         "stop": (True, stop),
     }

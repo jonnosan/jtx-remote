@@ -414,6 +414,13 @@ class SR18(Monitor):
     def flash_help(self) -> str:
         return FLASH_HELP
 
+    # -- panel keys pressed as a finger presses them (peek + poke of the idle key bytes; no writer, no call)
+    def virtual_keys(self, clock=None, verify: bool = True):
+        """A `sr18_keys.VirtualKeys` on this unit: `press`, `chord("MUTE", "DRUM")`, `key_down` / `key_up`,
+        `holding(...)`. Use it as a context manager so no key is left held."""
+        from .sr18_keys import VirtualKeys
+        return VirtualKeys(self, clock=clock, verify=verify)
+
 
 # ---- a simulated SR-18 on V2.07 (a Port) for tests -------------------------------------------------------
 class FakeSR18:

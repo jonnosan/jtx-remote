@@ -162,20 +162,49 @@ jtx-remote --port "MIDI" sr18 play           # song mode, from the top, on the u
 jtx-remote --port "MIDI" sr18 stop
 jtx-remote --port "MIDI" sr18 screen         # what the display shows
 jtx-remote --port "MIDI" sr18 press PAD1     # any panel key by name or code
+jtx-remote --port "MIDI" sr18 chord MUTE DRUM   # MUTE held, DRUM pressed: the drum layer muted (again: unmuted)
+jtx-remote --port "MIDI" sr18 release-keys   # only if a run was killed with a key held (see below)
 ```
 
-The key names are `sr18_writer.KEYS` (the firmware's own key numbers): SONG, DRUMSET, EFFECTS, ERASE, SAVE, SYSSET
-and REC have been tried on a unit, and PLAY (the PLAY (PAUSE) key, code 19) pauses a playing unit and has started a
-stopped one (a pattern, and a stopped song, which it continued; a song from its top is untested); the rest (STOP, code 20, the pads, NUM0-NUM9, DEC/INC, PAGE_LEFT/PAGE_RIGHT and so on)
-are untested. `sr18 play` and `sr18 stop` don't use the PLAY or STOP key: they call the unit's own transport
-routines (`sr18 play` presses SONG first when the unit is not in song mode). RECSET (RECORD SETUP) is refused: it
-froze the unit twice. The likely cause is that the writer then sat over the tables RECORD SETUP's first page jumps
-through (read from the code). The writer has moved since, but the key stays refused until it has been tried on a
-unit.
+`press` and `chord` press keys the way a finger does. The app reads a key as pressed when its raw row bit differs
+from an "idle" reference byte that it writes once, at power-on, at 0x42EF3C (one byte per row of eight keys). The
+tool clears the key's bit in that byte, waits, and puts the byte back. The firmware's own debounce then makes the
+real key-down, the real "held" bit and, 30 ms after the byte goes back, the real key-up. Nothing else is written:
+no writer is loaded, nothing is called. Keys sent as events (the way before 23 Dec 2026) had no held bit, so MUTE
+held while DRUM was pressed selected the drum layer instead of muting it.
 
-In Python, `Panel.key_down(key)` and `Panel.key_up(key)` send a key's down and up alone, so a key can be held while
-others are pressed (a chord). They refuse what `press` refuses. A held key as a modifier (MUTE held while BASS is
-pressed, say) is untested on a unit.
+On a unit, through this path: MUTE held (its held bit was set) and MUTE + DRUM (the drum mute toggled), with every
+byte put back afterwards. Every other key is untested this way. As key events, SONG, DRUMSET, EFFECTS, ERASE,
+SAVE, SYSSET and REC were tried on a unit, and so was PLAY (the PLAY (PAUSE) key, code 19): it pauses a playing unit
+and has started a stopped one (a pattern, and a stopped song, which it continued; a song from its top is untested).
+STOP (20) tests no held bit, so it is safe. A few keys act differently when another is held:
+
+| ID | Held | Pressed | What it does |
+|---|---|---|---|
+| K1 | MUTE | DRUM, PERC or BASS | toggles that layer's mute (MUTE alone does nothing) |
+| K2 | TAP | INC / DEC, the PAGE keys, or the dial | edits the tempo (seen on a unit) |
+| K3 | (none) | REC, or PLAY on the Pattern Play page | acts only while the key's own held bit is set: a key pressed through the idle bytes has it, a key event does not |
+
+The rules the tool keeps (`sr18_keys`):
+
+- it reads the 8 idle bytes before the first key goes down and puts each byte back to what it read;
+- it refuses if a key row does not read FF: a key looks held by an earlier run (the unit then treats it as held
+  until it is restarted, and a real press of it reads as a release). `sr18 release-keys` writes the boot value FF
+  back to those rows;
+- it waits 20 ms after a key goes down and 50 ms after it is let go before the next change;
+- every path lets go of every key it holds, errors included;
+- INC, DEC and the two PAGE keys repeat when held about half a second, so `press` holds them at most 300 ms unless
+  asked (`repeat=True`), and they can't be the held keys of a chord;
+- RECSET (RECORD SETUP, code 9) is refused: it froze the unit twice. The likely cause is that the writer then sat
+  over the tables RECORD SETUP's first page jumps through (read from the code). The writer has moved since, but the
+  key stays refused until it has been tried on a unit.
+
+`sr18 play` and `sr18 stop` don't use the PLAY or STOP key: they call the unit's own transport routines (`sr18 play`
+presses SONG first when the unit is not in song mode).
+
+In Python: `SR18.virtual_keys()` gives the layer (`press`, `chord`, `key_down` / `key_up`, `holding(...)`); use it
+in a `with` block so nothing stays held. `Panel.press`, `Panel.key_down`, `Panel.key_up` and `Panel.chord` go
+through it.
 
 Or at the panel: the song is user song 00, and each of its patterns is a user pattern with its own Drum Set. With
 `demo_kit`, select user pattern 99 and play the PERC pads for the vocals and the DRUM pads for the hits; each pad

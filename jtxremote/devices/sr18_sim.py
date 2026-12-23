@@ -10,8 +10,8 @@ wedges (`strict=False`: no more replies until `power_cycle()`):
 - at most `run` (6) data pokes between two calls. This is the writer's policy, not a limit of the unit (the wedge
   it was meant to avoid turned out to be an address, below), so breaking it does not wedge the sim: the poke is
   recorded in `violations`, then stored and answered as the unit does. The stub's own load (14 pokes back to
-  back) and the bank latch (`dump_rom` sets it before every 16 KB piece, with no call between, for 6 hours on the
-  unit) do not count;
+  back), the bank latch (`dump_rom` sets it before every 16 KB piece, with no call between, for 6 hours on the
+  unit) and the idle key bytes (`sr18_keys`: pressing keys needs no call at all) do not count;
 - a peek or poke of the Blackfin core MMRs (>= 0xFFE00000) halts the unit;
 - a poke into 0x200210-0x20023F (live app code; measured) wedges it;
 - a poke into the app's loaded data block 0x425270-0x42E6E2 (`sr18_writer.APP_DATA`: assert text, but also the
@@ -26,7 +26,20 @@ wedges (`strict=False`: no more replies until `power_cycle()`):
 
 The panel is modelled only as far as the tests need: the PLAY (PAUSE) key toggles the running flag (play, pause),
 the STOP key and the transport routines START, CONTINUE and STOP set it, and the screen buffer then reads
-PLAYING_TEXT while running and `screen` while stopped. Other keys are recorded in `fn_calls` and change nothing but SONG (song mode).
+PLAYING_TEXT while running and `screen` while stopped. SONG selects song mode. Every key event is recorded in
+`key_events` ([(code, "down" | "up")]); op-8 broadcasts are also in `fn_calls`.
+
+The key matrix is modelled as the 1.02 app reads it (`sr18_keys`): raw rows (FF when nothing is pressed; `finger()`
+presses a key for real), idle bytes (written at power-on only), pressed = raw XOR idle, a debounce that accepts a
+lone key after 1 ms (6 ms when its row has two or more) and keeps a released key 30 ms, the held bitmap, the
+last-reported state, and one event per change from the highest changed bit, each through the same key handler as an
+op-8 broadcast. So a cleared idle bit gives the key-down with the held bit set and, put back, the key-up. The key
+handler: DRUM / PERC / BASS toggle that layer's mute byte (`sr18_keys.MUTES` + layer) when MUTE's bit is held, else
+select the layer (Setup byte 0); MUTE does nothing itself; INC / DEC (and the PAGE keys) move `tempo` by one while TAP
+is held; REC toggles `rec_ready` only when REC's own bit is held; INC, DEC and the PAGE keys repeat when held past
+400 ms (then every 100 ms). The sim runs the matrix at every message it takes and on `settle()`. Host rules (raise
+when strict, else recorded): a poke of the raw rows, the held bitmap, the last-reported state or idle bytes 6-7; an
+idle-byte change less than 10 ms after a key went down or 40 ms after one was let go.
 
 The bank latch is honoured as on the unit: the v1 stub's NOR ops take a bank-relative offset, applied to whichever
 bank is latched when the call runs, and a Note On re-latches the bank (`note_bank`), as playing a sample does.
@@ -61,6 +74,7 @@ import hashlib
 import struct
 
 from . import sr18 as S
+from . import sr18_keys as K
 from . import sr18_writer as W
 
 NOR_BYTES = S.FLASH_NUM_BANKS * S.FLASH_BANK_BYTES        # 32 MB
@@ -74,6 +88,10 @@ WEDGE_POKES = (0x200210, 0x200240)                        # a store here stopped
 FILESYS_AT = 0x00430000                                   # where the sim puts the filesystem record FILESYS_PTR names
 UPDATE_HEADER = (0x00, 0x00, 0x0E, 0x2D, 0x03)            # sr18_download.HEADER
 BAUD = 31250
+FOOTSWITCH_AT_BOOT = 0x00                                 # idle byte 6: the footswitch state at power-on (a model)
+ACCEPT_LONE, ACCEPT_MULTI, RELEASE_HOLD = 0.001, 0.006, 0.030   # the debounce (read from the code)
+REPEAT_FIRST, REPEAT_EVERY = 0.4, 0.1                     # auto-repeat of INC, DEC and the PAGE keys (inferred)
+MIN_AFTER_DOWN, MIN_AFTER_UP = 0.010, 0.040              # host rule: the wait after an idle flip / restore
 
 
 class SimRuleBroken(RuntimeError):
@@ -149,6 +167,16 @@ class SimSR18:
         for name in S.LAYERS:
             self.ram[S.channel_addr(name)] = self._stored.get(name, self._factory[name])
         self.ram[S.PRODUCT_BYTE] = 1 if self.product == "xr20" else 0     # the app's start-up product probe
+        self.ram[K.RAW:K.RAW + 8] = bytes([0xFF] * K.ROWS + [FOOTSWITCH_AT_BOOT, 0])
+        self.ram[K.IDLE:K.IDLE + 8] = self.ram[K.RAW:K.RAW + 8]
+        self.ram[K.MUTES:K.MUTES + 3] = bytes(3)
+        self._since: dict[int, float] = {}        # key bit -> when it last changed (raw or idle)
+        self._down = 0                             # the debounced held bits (48)
+        self._reported = 0                         # the last reported state
+        self._repeats: dict[int, int] = {}         # auto-repeat key bit -> repeats sent so far
+        self._idle_change = None                   # (time, "down" | "up") of the host's last idle-byte change
+        self.key_events: list[tuple[int, str]] = []
+        self.tempo, self.rec_ready = 120, False
         self.mode = "download" if hold == "REC" else "app"
         self.download_state, self.download_bytes = "ready", 0
         self.os = self.os_setting
@@ -187,6 +215,7 @@ class SimSR18:
         if self.mode == "download":
             self._download(msg)
             return
+        self._scan()
         if len(msg) == 3 and msg[0] & 0xF0 == 0x90 and msg[2]:
             self.relatch(self.note_bank)
             return
@@ -292,8 +321,11 @@ class SimSR18:
         if any(a < hi and a + len(data) > lo for lo, hi in (W.APP_DATA, W.APP_DATA_MIRROR)):
             self._break(f"poke {a:#x}+{len(data)}: the app's data block {W.APP_DATA[0]:#x}-{W.APP_DATA[1]:#x} "
                         f"or its mirror (live switch tables); a page opened later freezes the unit", wedge=False)
+        if a < K.KEY_BLOCK[1] and a + len(data) > K.KEY_BLOCK[0]:
+            self._key_poke(a, data)
         in_stub = any(st.at <= a and a + len(data) <= st.at + len(st.code) for st in (W.V1, W.V2))
-        if not in_stub and a != S.FLASH_BANK_LATCH:
+        in_idle = K.IDLE <= a and a + len(data) <= K.IDLE + K.ROWS
+        if not in_stub and not in_idle and a != S.FLASH_BANK_LATCH:
             self.pokes_since_call += 1
             if self.pokes_since_call > self.run_max:            # recorded; the unit stores it and answers
                 self._break(f"poke {a:#x}: {self.pokes_since_call} pokes without a call (at most {self.run_max})",
@@ -383,16 +415,11 @@ class SimSR18:
     def _fn(self, fn: int, a: int, b: int):
         """A firmware function run through stub op 8: the panel's routines the writer uses."""
         self.fn_calls.append((fn, a, b))
-        if fn == W.BROADCAST and a == W.KEY_DOWN:
+        if fn == W.BROADCAST and a in (W.KEY_DOWN, W.KEY_UP):
             if b in W.REFUSED_KEYS:
                 self._break(f"key code {b} posted: the unit freezes", wedge=True)
                 return None
-            if b == W.KEYS["SONG"]:
-                self.ram[W.CUR_PLAYER:W.CUR_PLAYER + 4] = self.ram[W.SONG_MGR:W.SONG_MGR + 4]
-            elif b == W.KEYS["PLAY"]:                       # PLAY (PAUSE): toggles play and pause
-                self._run(not self.ram[W.RUNNING])
-            elif b == W.KEYS["STOP"]:
-                self._run(False)
+            self._key(b, a == W.KEY_DOWN)
         elif fn in (W.START, W.CONTINUE):
             self._run(True)
         elif fn == W.STOP:
@@ -400,6 +427,114 @@ class SimSR18:
         elif fn == S.SAVE_SETUP:
             self._call(S.SAVE_SETUP)
         return 0
+
+    # -- the key matrix
+    def finger(self, key, down: bool = True) -> None:
+        """A finger on (or off) a key: its raw row bit, as the scan interrupt would read it."""
+        code = K.code_of(key) if not isinstance(key, int) else key
+        r, c = K.where(code)
+        self._scan()
+        if down:
+            self.ram[K.RAW + r] &= ~(1 << c) & 0xFF
+        else:
+            self.ram[K.RAW + r] |= 1 << c
+        self._since[code - 1] = self.clock.monotonic()
+
+    def settle(self, seconds: float = 0.1) -> None:
+        """Let `seconds` pass with no message (the main loop keeps running): pending key events go out."""
+        self.clock.advance(seconds)
+        self._scan()
+
+    def held_bitmap(self) -> int:
+        return self._down
+
+    def _pressed(self) -> int:
+        bits = 0
+        for r in range(K.ROWS):
+            bits |= ((self.ram[K.RAW + r] ^ self.ram[K.IDLE + r]) & 0xFF) << (8 * r)
+        return bits
+
+    def _scan(self) -> None:
+        """The debounce, the held bitmap and the events, up to now."""
+        if self.wedged or self.mode != "app":
+            return
+        now = self.clock.monotonic()
+        pressed = self._pressed()
+        for bit in range(8 * K.ROWS):
+            m = 1 << bit
+            since = self._since.get(bit, -1.0)
+            if pressed & m:
+                row = (pressed >> (bit // 8 * 8)) & 0xFF
+                need = ACCEPT_MULTI if row & (row - 1) else ACCEPT_LONE
+                if not self._down & m and now - since >= need:
+                    self._down |= m
+            elif self._down & m and now - since >= RELEASE_HOLD:
+                self._down &= ~m
+        for r in range(K.ROWS):
+            self.ram[K.BITMAP + r] = (self._down >> (8 * r)) & 0xFF
+        while self._reported != self._down:
+            bit = (self._reported ^ self._down).bit_length() - 1    # the highest changed bit first
+            m = 1 << bit
+            self._reported ^= m
+            self.ram[K.REPORTED + bit // 8] = (self._reported >> (bit // 8 * 8)) & 0xFF
+            self._repeats.pop(bit, None)
+            self._key(bit + 1, bool(self._reported & m))
+        for bit in [b for b in range(8 * K.ROWS) if self._reported >> b & 1 and b + 1 in K.AUTO_REPEAT]:
+            held = now - self._since.get(bit, now)
+            want = 0 if held < REPEAT_FIRST else int((held - REPEAT_FIRST) / REPEAT_EVERY) + 1
+            while self._repeats.get(bit, 0) < want:
+                self._repeats[bit] = self._repeats.get(bit, 0) + 1
+                self._key(bit + 1, True)
+
+    def _held(self, code: int) -> bool:
+        return bool(self._down >> (code - 1) & 1)
+
+    def _key(self, code: int, down: bool) -> None:
+        """One key event, as the app's handlers take it (only what the tests need)."""
+        self.key_events.append((code, "down" if down else "up"))
+        if not down:
+            return
+        if code == K.KEYS["SONG"]:
+            self.ram[W.CUR_PLAYER:W.CUR_PLAYER + 4] = self.ram[W.SONG_MGR:W.SONG_MGR + 4]
+        elif code == K.KEYS["PLAY"]:                        # PLAY (PAUSE): toggles play and pause
+            self._run(not self.ram[W.RUNNING])
+        elif code == K.KEYS["STOP"]:
+            self._run(False)
+        elif code in K.LAYER_KEYS:
+            layer = K.LAYER_KEYS[code]
+            if self._held(K.KEYS["MUTE"]):                   # MUTE held: that layer's mute toggles
+                self.ram[K.MUTES + layer] ^= 1
+            else:                                            # else the layer is selected
+                self.ram[S.SETUP_BASE] = layer
+        elif code in K.AUTO_REPEAT and self._held(K.KEYS["TAP"]):
+            self.tempo += 1 if code in (K.KEYS["INC"], K.KEYS["PAGE_RIGHT"]) else -1
+        elif code == K.KEYS["REC"] and self._held(code):     # REC acts only with its own bit held
+            self.rec_ready = not self.rec_ready
+
+    def _key_poke(self, a: int, data: bytes) -> None:
+        """A poke into the key block: only idle bytes 0-5 are the host's, and only with the waits kept."""
+        now = self.clock.monotonic()
+        for i, b in enumerate(data):
+            at = a + i
+            if not K.IDLE <= at < K.IDLE + K.ROWS:
+                what = ("the raw rows (the scan interrupt's)" if at < K.IDLE else "idle byte 6-7 (footswitch / 00)"
+                        if at < K.BITMAP else "the held bitmap" if at < K.REPORTED else "the last-reported state")
+                self._break(f"poke {at:#x}: {what}; only idle bytes 0-5 are pressed", wedge=False)
+                continue
+            old = self.ram[at]
+            if b == old:
+                continue
+            if self._idle_change is not None:
+                t, kind = self._idle_change
+                need = MIN_AFTER_DOWN if kind == "down" else MIN_AFTER_UP
+                if now - t < need - 1e-9:
+                    self._break(f"idle byte {at:#x} changed {1000 * (now - t):.1f} ms after a key went "
+                                f"{kind} (at least {need * 1000:.0f} ms)", wedge=False)
+            self._scan()
+            for c in range(8):
+                if (old ^ b) >> c & 1:
+                    self._since[(at - K.IDLE) * 8 + c] = now
+            self._idle_change = (now, "down" if b & ~old & 0xFF == 0 and old & ~b else "up")
 
     # -- the boot loader (Download Ready)
     def _download(self, msg: bytes) -> None:

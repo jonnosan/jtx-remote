@@ -28,10 +28,9 @@ simulator, not yet published), so it runs only when asked for (`stub=V2`, `--stu
 Its op numbers, return codes and refusals are modelled in `sr18_sim`.
 - **User data** (`restore`): the restore image written straight into the serial flash (what the SysEx restore
   does, without RESTORE mode at the panel), 0xFF over the rest, read back and hashed. Power-cycle to mount it.
-- **Panel**: screen text at 0x42EB30; keys posted as the main loop does (key-down 0x200000 / key-up 0x200001 with
-  the app's key code, row*8 + column + 1); transport by direct call of the panel's own routines, so the song runs
-  on the unit's tempo with no MIDI clock. `KEYS` names every key of the panel (the data wheel is an encoder, not a
-  key); only `TESTED_KEYS` have been seen to work on a unit.
+- **Panel**: screen text at 0x42EB30; keys pressed through the app's idle key bytes (`sr18_keys`: a real held
+  bit, no writer, no call); transport by direct call of the panel's own routines, so the song runs on the unit's
+  tempo with no MIDI clock. `KEYS` names every key of the panel (the data wheel is an encoder, not a key).
 
 RAM: the SDRAM is 2 MB per 4 MB bank, and the upper half of each bank mirrors the lower (read from the code: the
 boot loader tests only the lower 2 MB of each, and every buffer and heap stops there; not yet seen on the unit).
@@ -51,6 +50,7 @@ import pathlib
 import struct
 import time
 
+from . import sr18_keys as K
 from .sr18 import MON_MAX_POKE
 from .sr18_soundrom import SECTOR, DumpReader, SoundRom
 
@@ -691,35 +691,32 @@ def restore(d, syx: bytes, log=print):
 BROADCAST, KEY_DOWN, KEY_UP = 0xFFA09A8C, 0x200000, 0x200001
 SCREEN, RUNNING, CUR_PLAYER, SONG_MGR = 0x0042EB30, 0x0042EE54, 0x0042EE84, 0x0042EF2C
 LOCATE, START, STOP, CONTINUE = 0x000153A0, 0x00015276, 0x0001530E, 0x0001534E
-# The panel's key codes are the firmware's key indices (the boot loader's key-name table, read off line; names only
-# here). One name per code. Codes 49 (START) and 50 (COUNT) are the footswitch inputs, not keys, so they are not
-# here. 19 is PLAY (the PLAY (PAUSE) key) and 20 STOP, as the loader's table names them: on the unit 19 pressed while
-# playing pauses it (the running flag goes to 0), and it has started a stopped unit (a pattern after a fresh boot,
-# and a stopped song, which it continued); starting a song from its top with 19 is untested. 20 is untested.
-# TESTED_KEYS are the codes seen to do what their name says on a unit; the rest are untested.
-KEYS = {
-    "PRESET": 1, "SONG": 2,                                    # SONG: the PATTERN/SONG key
-    "NUM1": 3, "NUM2": 4, "NUM3": 5, "NUM4": 6, "NUM5": 7,
-    "DEC": 8, "RECSET": 9, "DRUMSET": 10,                      # RECSET: RECORD SETUP, refused (REFUSED_KEYS)
-    "NUM6": 11, "NUM7": 12, "NUM8": 13, "NUM9": 14, "NUM0": 15,
-    "INC": 16, "EFFECTS": 17, "ERASE": 18, "PLAY": 19, "STOP": 20, "A": 21, "B": 22, "FILL": 23,
-    "SAVE": 24, "SYSSET": 25, "PAGE_RIGHT": 26,                # SAVE: SAVE/COPY; SYSSET: SYSTEM SETUP
-    "PAD7": 27, "PAD8": 28, "PAD9": 29, "PAD10": 30, "PAD11": 31, "PAD12": 32,
-    "STEPEDIT": 33, "PAGE_LEFT": 34,
-    "PAD1": 35, "PAD2": 36, "PAD3": 37, "PAD4": 38, "PAD5": 39, "PAD6": 40,
-    "REC": 41, "TAP": 42, "DRUM": 43, "PERC": 44, "BASS": 45, "PATPLAY": 46, "ROLL": 47, "MUTE": 48,
-}
-KEY_NAMES = {v: k for k, v in KEYS.items()}
+# The key table lives in `sr18_keys` (with the virtual-key layer that presses them); these names are kept here for
+# callers of the writer. On a unit 19 (PLAY (PAUSE)) pressed while playing pauses it, and it has started a stopped
+# unit (a pattern after a fresh boot, and a stopped song, which it continued); a song from its top is untested.
+# TESTED_KEYS are the codes seen to do what their name says on a unit as posted key events (stub op 8, the path
+# Panel used before 23 Dec 2026); through the idle bytes only MUTE and DRUM have been tried (`VIRTUAL_TESTED`).
+KEYS, KEY_NAMES, REFUSED_KEYS = K.KEYS, K.KEY_NAMES, K.REFUSED_KEYS
 TESTED_KEYS = frozenset({2, 10, 17, 18, 19, 24, 25, 41})
-REFUSED_KEYS = {0x09}                  # RECORD SETUP: froze the unit, twice
 
 
 class Panel:
-    def __init__(self, d):
+    """The remote panel: the screen and run flag (peeks), keys through the idle bytes (`sr18_keys.VirtualKeys`: no
+    writer, no call), and the transport routines (`stop`, `cont`, `top`: called through the writer, loaded the first
+    time one is used). Since 23 Dec 2026 `press`, `key_down` and `key_up` no longer post key events through the
+    writer's op 8 (that path gave no real held bit, so MUTE + DRUM selected the layer instead of muting it); post one
+    with `op(d, OP_CALL, BROADCAST, KEY_DOWN, code)` if it is ever needed. `clock` gives `sleep` and `monotonic`."""
+
+    def __init__(self, d, clock=None):
         self.d = d
-        load_writer(d)
+        self.clock = clock if clock is not None else time
+        self.keys = K.VirtualKeys(d, clock=self.clock)
+        self.loaded = False
 
     def call(self, fn, a=0, b=0):
+        if not self.loaded:
+            load_writer(self.d)
+            self.loaded = True
         return op(self.d, OP_CALL, fn, src=a, n=b, timeout=5.0)
 
     def screen(self) -> str:
@@ -732,39 +729,45 @@ class Panel:
     def code_of(key) -> int:
         """A key by name (any case, as in KEYS) or by code, checked: RECORD SETUP (REFUSED_KEYS) and anything that is
         not one of the panel's own codes (1..48) raise WriteError before a byte is sent."""
-        if isinstance(key, str):
-            if key.upper() not in KEYS:
-                raise WriteError(f"no key {key!r} (the names are in KEYS)")
-            code = KEYS[key.upper()]
-        else:
-            code = key
-        if code in REFUSED_KEYS:
-            raise WriteError(f"key code {code} has frozen the unit; refused")
-        # Only the panel's own codes: the stub passes a full 32-bit word, and how the firmware treats one past 48
-        # (masked to a byte, say, so 0x109 would be RECORD SETUP) is not known.
-        if type(code) is not int or code not in KEY_NAMES:
-            raise WriteError(f"key code {code!r} is not one of the panel's keys (1..48 in KEYS); refused")
-        return code
+        try:
+            return K.code_of(key)
+        except K.KeyRefused as e:
+            raise WriteError(str(e)) from None
 
-    def key_down(self, key):
-        """The key's key-down alone: it stays held (as a finger on it) until `key_up`. The same refusals as `press`.
-        A held key as a modifier (MUTE held while another key is pressed) is untested on a unit."""
-        self.call(BROADCAST, KEY_DOWN, self.code_of(key))
+    def key_down(self, key, repeat=False):
+        """The key held (its idle bit cleared) until `key_up`: a real held bit, so MUTE held then DRUM pressed toggles
+        the drum mute (seen on a unit). The same refusals as `press`; INC, DEC and the PAGE keys need `repeat=True`."""
+        code = self.code_of(key)
+        try:
+            self.keys.key_down(code, repeat=repeat)
+        except K.KeyRefused as e:
+            raise WriteError(str(e)) from None
 
     def key_up(self, key):
-        """The key's key-up alone (letting go of a key held with `key_down`). The same refusals as `press`."""
-        self.call(BROADCAST, KEY_UP, self.code_of(key))
+        """Letting go of a key held with `key_down` (its idle byte put back from the read)."""
+        self.keys.key_up(self.code_of(key))
 
     def press(self, key):
-        code = self.code_of(key)
-        self.call(BROADCAST, KEY_DOWN, code)
-        self.call(BROADCAST, KEY_UP, code)
+        """Down, about 30 ms held, up, through the idle bytes."""
+        self.keys.press(self.code_of(key))
+
+    def chord(self, *keys):
+        """Every key but the last held, the last pressed, the rest let go: `chord("MUTE", "DRUM")`."""
+        codes = [self.code_of(k) for k in keys]
+        try:
+            self.keys.chord(*codes)
+        except K.KeyRefused as e:
+            raise WriteError(str(e)) from None
+
+    def release_all(self):
+        """Every key this panel holds let go."""
+        self.keys.release_all()
 
     def song_mode(self):
         u32 = lambda a: struct.unpack("<I", self.d.peek(a, 4))[0]
         if u32(CUR_PLAYER) != u32(SONG_MGR):
             self.press("SONG")
-            time.sleep(0.5)
+            self.clock.sleep(0.5)
         if u32(CUR_PLAYER) != u32(SONG_MGR):
             raise WriteError("the SONG key did not select song mode")
 
@@ -778,6 +781,6 @@ class Panel:
         """From the beginning, on the unit's own tempo."""
         if self.running():
             self.stop()
-            time.sleep(0.2)
+            self.clock.sleep(0.2)
         self.call(LOCATE, 0, 0)
         self.call(START, 0)
