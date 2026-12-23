@@ -24,8 +24,8 @@ wedges (`strict=False`: no more replies until `power_cycle()`):
 - an erase or program below the sound ROM (0x80000: boot loader, app, directory start) through the v1 stub is
   refused here as a host error, though the v1 stub on the unit would do it (see `rmw_sector`).
 
-The panel is modelled only as far as the tests need: the PLAY and STOP keys (and the transport routines START,
-CONTINUE, STOP) set the running flag, and the screen buffer then reads PLAYING_TEXT while running and `screen`
+The panel is modelled only as far as the tests need: the PLAY (PAUSE) key toggles the running flag (play, pause),
+the STOP key and the transport routines START, CONTINUE and STOP set it, and the screen buffer then reads PLAYING_TEXT while running and `screen`
 while stopped. Other keys are recorded in `fn_calls` and change nothing but SONG (song mode).
 
 The bank latch is honoured as on the unit: the v1 stub's NOR ops take a bank-relative offset, applied to whichever
@@ -389,8 +389,8 @@ class SimSR18:
                 return None
             if b == W.KEYS["SONG"]:
                 self.ram[W.CUR_PLAYER:W.CUR_PLAYER + 4] = self.ram[W.SONG_MGR:W.SONG_MGR + 4]
-            elif b == W.KEYS["PLAY"]:
-                self._run(True)
+            elif b == W.KEYS["PLAY"]:                       # PLAY (PAUSE): toggles play and pause
+                self._run(not self.ram[W.RUNNING])
             elif b == W.KEYS["STOP"]:
                 self._run(False)
         elif fn in (W.START, W.CONTINUE):

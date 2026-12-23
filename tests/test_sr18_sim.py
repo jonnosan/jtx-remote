@@ -525,8 +525,14 @@ def test_panel_keys_on_the_sim(monkeypatch):
     assert p.screen() == "Rock 1" and not p.running()
     p.press("PLAY")
     assert p.running() and p.screen() == M.PLAYING_TEXT
+    p.press("PLAY")                                           # PLAY (PAUSE) again: paused
+    assert not p.running() and p.screen() == "Rock 1"
+    p.press(19)
+    assert p.running()
     p.press("STOP")
     assert not p.running() and p.screen() == "Rock 1"
+    p.press("STOP")                                           # STOP stays stopped
+    assert not p.running()
     p.press(W.KEYS["PAD3"])                                   # recorded, changes nothing here
     assert (W.BROADCAST, W.KEY_DOWN, 37) in sim.fn_calls and (W.BROADCAST, W.KEY_UP, 37) in sim.fn_calls
     assert p.screen() == "Rock 1" and not sim.violations

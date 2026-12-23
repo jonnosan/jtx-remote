@@ -693,14 +693,15 @@ SCREEN, RUNNING, CUR_PLAYER, SONG_MGR = 0x0042EB30, 0x0042EE54, 0x0042EE84, 0x00
 LOCATE, START, STOP, CONTINUE = 0x000153A0, 0x00015276, 0x0001530E, 0x0001534E
 # The panel's key codes are the firmware's key indices (the boot loader's key-name table, read off line; names only
 # here). One name per code. Codes 49 (START) and 50 (COUNT) are the footswitch inputs, not keys, so they are not
-# here. The loader's table names 19 PLAY and 20 STOP; on the app 19 stopped a playing unit, so 19 is STOP here and
-# 20 PLAY (20 untested). TESTED_KEYS are the codes seen to do what their name says on a unit; the rest are untested.
+# here. 19 is PLAY (the PLAY (PAUSE) key) and 20 STOP, as the loader's table names them: on the unit 19 pressed while
+# playing pauses it (the running flag goes to 0; whether 19 starts a stopped unit is untested), and 20 is untested.
+# TESTED_KEYS are the codes seen to do what their name says on a unit; the rest are untested.
 KEYS = {
     "PRESET": 1, "SONG": 2,                                    # SONG: the PATTERN/SONG key
     "NUM1": 3, "NUM2": 4, "NUM3": 5, "NUM4": 6, "NUM5": 7,
     "DEC": 8, "RECSET": 9, "DRUMSET": 10,                      # RECSET: RECORD SETUP, refused (REFUSED_KEYS)
     "NUM6": 11, "NUM7": 12, "NUM8": 13, "NUM9": 14, "NUM0": 15,
-    "INC": 16, "EFFECTS": 17, "ERASE": 18, "STOP": 19, "PLAY": 20, "A": 21, "B": 22, "FILL": 23,
+    "INC": 16, "EFFECTS": 17, "ERASE": 18, "PLAY": 19, "STOP": 20, "A": 21, "B": 22, "FILL": 23,
     "SAVE": 24, "SYSSET": 25, "PAGE_RIGHT": 26,                # SAVE: SAVE/COPY; SYSSET: SYSTEM SETUP
     "PAD7": 27, "PAD8": 28, "PAD9": 29, "PAD10": 30, "PAD11": 31, "PAD12": 32,
     "STEPEDIT": 33, "PAGE_LEFT": 34,
