@@ -694,7 +694,8 @@ LOCATE, START, STOP, CONTINUE = 0x000153A0, 0x00015276, 0x0001530E, 0x0001534E
 # The panel's key codes are the firmware's key indices (the boot loader's key-name table, read off line; names only
 # here). One name per code. Codes 49 (START) and 50 (COUNT) are the footswitch inputs, not keys, so they are not
 # here. 19 is PLAY (the PLAY (PAUSE) key) and 20 STOP, as the loader's table names them: on the unit 19 pressed while
-# playing pauses it (the running flag goes to 0; whether 19 starts a stopped unit is untested), and 20 is untested.
+# playing pauses it (the running flag goes to 0), and it has started a stopped unit (a pattern after a fresh boot,
+# and a stopped song, which it continued); starting a song from its top with 19 is untested. 20 is untested.
 # TESTED_KEYS are the codes seen to do what their name says on a unit; the rest are untested.
 KEYS = {
     "PRESET": 1, "SONG": 2,                                    # SONG: the PATTERN/SONG key
