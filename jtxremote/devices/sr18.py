@@ -183,6 +183,10 @@ class SR18(Monitor):
         self.port = port
         self.reply_timeout = reply_timeout
         self.last_header = None          # "sr18" / "xr20": the header of the last reply taken
+        # A reply that missed its timeout may still arrive, and a call reply carries no address: after any timeout
+        # the next request first sends a ping and reads until that ping's reply, so nothing late is taken for it.
+        self.stale = False
+        self.strays = 0                  # replies skipped: late ones read past, and peek/poke replies for another address
 
     # -- transport
     def _send(self, op, payload=()):
@@ -192,7 +196,11 @@ class SR18(Monitor):
         while self.port.recv(0) is not None:
             pass
 
-    def _await(self, want_op, timeout=None):
+    def _await(self, want_op, timeout=None, match=None, errors=True):
+        """The payload of the first `want_op` reply (that `match`es, if given: another is a stray, skipped and
+        counted) within the timeout, else None, and the driver is stale until a ping is answered. An ERROR reply
+        raises MonitorRefused; with `errors=False` only one that names the request's own op does (others are
+        strays: a late reply to an earlier request)."""
         import time
         end = time.monotonic() + (self.reply_timeout if timeout is None else timeout)
         while (left := end - time.monotonic()) > 0:
@@ -204,12 +212,36 @@ class SR18(Monitor):
                 continue
             if p[0] == ERROR:
                 refused = p[1][0] if p[1] else None
+                if not errors and refused != want_op - REPLY:
+                    self.strays += 1
+                    continue
                 raise MonitorRefused(f"monitor error for op {want_op - REPLY:#x} (refused op "
                                      f"{'?' if refused is None else refused})", refused)
             if p[0] == want_op:
+                if match is not None and not match(p[1]):
+                    self.strays += 1
+                    continue
                 self.last_header = header_of(m)
                 return p[1]
+            if p[0] & REPLY:                       # a reply to something else (an echoed request isn't counted)
+                self.strays += 1
+        self.stale = True
         return None
+
+    def _resync(self):
+        """After a timeout: one ping, and everything before its reply read past (never a request repeated)."""
+        if not self.stale:
+            return
+        self._drain()
+        self._send(PING)
+        try:
+            p = self._await(PING | REPLY, errors=False)
+        except MonitorRefused:                     # it named our ping: in step again
+            p = ()
+        if p is None:
+            raise SR18Error("the unit did not answer the ping sent after a timeout (power-cycle it?); "
+                            "nothing more was sent")
+        self.stale = False
 
     # -- Monitor
     def ping(self) -> bool:
@@ -223,12 +255,14 @@ class SR18(Monitor):
         unit, the wrong port, a cable)."""
         self._drain()
         self._send(PING)
-        try:
-            p = self._await(PING | REPLY, timeout)
+        try:                                       # after a timeout an ERROR for another op is a late one: skipped
+            p = self._await(PING | REPLY, timeout, errors=not self.stale)
         except MonitorRefused as e:
+            self.stale = False
             return ("error", e.op)
         if p is None:
             return ("silent", None)
+        self.stale = False
         return ("ok", (p[0], p[1])) if len(p) >= 2 else ("error", None)
 
     def version(self, timeout: float = PING_TIMEOUT):
@@ -259,13 +293,13 @@ class SR18(Monitor):
         while len(out) < length:
             n = min(MON_MAX_PEEK, length - len(out))
             a = addr + len(out)
+            self._resync()
             self._drain()
             self._send(PEEK, [*v7(a, 5), *v7(n, 2)])
-            p = self._await(PEEK | REPLY)
+            # a reply for another address or length is a stray (a late one, or a duplicate): skipped, counted
+            p = self._await(PEEK | REPLY, match=lambda q: from_v7(q[0:5]) == a and from_v7(q[5:7]) == n)
             if p is None:
                 raise SR18Error(f"no peek reply for {a:#010x} (+{n})")
-            if from_v7(p[0:5]) != a or from_v7(p[5:7]) != n:
-                raise SR18Error(f"peek {a:#010x}: reply echoes a different request")
             got = from_nibbles(p[7:])[:n]
             if not got:                                  # else it would ask for the same bytes forever
                 raise SR18Error(f"peek {a:#010x}: the reply carries no data")
@@ -279,20 +313,21 @@ class SR18(Monitor):
         while done < len(data):
             chunk = data[done:done + MON_MAX_POKE]
             a = addr + done
+            self._resync()
             self._drain()
             self._send(POKE, [*v7(a, 5), *v7(len(chunk), 2), *nibbles(chunk)])
-            p = self._await(POKE | REPLY)
+            p = self._await(POKE | REPLY, match=lambda q: from_v7(q[0:5]) == a)      # another address: a stray
             if p is None:
                 raise SR18Error(f"no poke reply for {a:#010x} (+{len(chunk)})")
-            if from_v7(p[0:5]) != a:
-                raise SR18Error(f"poke {a:#010x}: reply echoes a different address")
             want = sum(chunk) & 0x7F
             if p[5] != want:
                 raise SR18Error(f"poke {a:#010x}: unit's sum {p[5]:#x} != {want:#x} (bytes not stored)")
             done += len(chunk)
 
     def call(self, target: int, arg0: int = 0, arg1: int = 0) -> int:
-        """Run the routine at `target`; returns its d0. (V2.07 calls it with r0=r1=0; args reserved.)"""
+        """Run the routine at `target`; returns its d0. (V2.07 calls it with r0=r1=0; args reserved.) Its reply
+        carries no address, so after any timeout `_resync` runs first; a call is never sent again by itself."""
+        self._resync()
         self._drain()
         self._send(CALL, v7(target, 5))
         p = self._await(CALL | REPLY)
