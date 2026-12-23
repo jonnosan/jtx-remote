@@ -725,6 +725,12 @@ class Panel:
     def running(self) -> bool:
         return self.d.peek(RUNNING, 1) != b"\x00"
 
+    def display(self) -> dict:
+        """The screen's text fields, its indicators and the panel lights (`sr18_display.read_display`: three peeks;
+        where they live is read from the firmware, not yet read on a unit)."""
+        from . import sr18_display
+        return sr18_display.read_display(self.d)
+
     @staticmethod
     def code_of(key) -> int:
         """A key by name (any case, as in KEYS) or by code, checked: RECORD SETUP (REFUSED_KEYS) and anything that is
