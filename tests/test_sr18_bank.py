@@ -92,7 +92,7 @@ def wavs(tmp_path):
     d.mkdir()
     wav(d / "a_clap.wav", 900)               # 1812 B -> the 2012 B slot (Snr1's first sample)
     wav(d / "b_hat.wav", 100)                # 212 B -> the 312 B slot (Hat1's)
-    wav(d / "c_vox.wav", 2000, 44100, 2)     # 8012 B, stereo 44.1 kHz -> the 9012 B slot (Tom1's)
+    wav(d / "c_vox.wav", 4000, 44100)        # 8012 B, mono 44.1 kHz -> the 9012 B slot (Tom1's)
     return d
 
 
@@ -193,3 +193,23 @@ def test_cli_bank_build(dump, wavs, tmp_path):
     with pytest.raises(SystemExit, match="not built"):
         C.bank(None, ["build", str(wavs), "--dump", str(dump), "--out", str(tmp_path / "p"), "--keep", "Nope"],
                said.append)
+
+
+def test_a_stereo_wav_is_refused(dump, tmp_path):
+    """The unit plays a sample's data as mono: a stereo file sounded at half pitch, channels mixed (24 Dec 2026)."""
+    d = tmp_path / "st"
+    d.mkdir()
+    wav(d / "a_st.wav", 900, 22050, 2)
+    with pytest.raises(K.BankError, match="has 2 channels"):
+        K.plan_bank(dump, K.pads_from_dir(d))
+
+
+def test_install_refuses_a_stereo_sample_in_an_older_build(dump, wavs, tmp_path):
+    """A build made before stereo was refused at planning: install itself refuses its stereo sample too."""
+    out = tmp_path / "out"
+    K.write_bank(K.plan_bank(dump, K.pads_from_dir(wavs)), out)
+    rows = (out / "slots.tsv").read_text().splitlines()
+    f = rows[1].split("\t")[rows[0].split("\t").index("file")]
+    wav(out / f, 450, 22050, 2)   # same bytes as the mono 900 frames: only the channel count differs
+    with pytest.raises(W.WriteError, match="2 channels"):
+        W.plan_install(dump, out, out / "keymaps_nor.tsv")

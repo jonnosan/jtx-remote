@@ -24,16 +24,17 @@ The steps, with what they decide:
 4. **The restore image** (`restore.syx`, for `sr18 restore`): the factory setup, the Drum Set's two files and, by
    default, a 1-bar empty user pattern `kit` that plays it and a one-step song `kit` of that pattern, so choosing
    the pattern (or the song) selects the kit. This is the shape every restore applied to a unit had (setup,
-   patterns, a song, Drum Sets). `minimal=True` writes only the setup and the Drum Set (untested on a unit: a
-   unit with nothing saved dumps no files at all, so an empty filesystem is fine, but no image without a pattern
-   or a song has been applied). Either way **the restore replaces every user pattern, song and Drum Set**.
+   patterns, a song, Drum Sets). `minimal=True` writes only the setup and the Drum Set (tried on a unit, 24 Dec
+   2026: after a power-cycle the user Drum Set is there and its pads play as with the full image). Either way **the restore replaces every user pattern, song and Drum Set**.
 
 What changes in the factory set: every host (its keymap now names one new sample) and every sound whose keymap
 names an overwritten slot (it plays the new sample through its old zones), and every factory kit that uses any
 of them. `BankPlan` lists them; `write_bank` writes them to `bank.txt` and `bank.json`.
 
-Untested on a unit: rates other than 22050 Hz and stereo WAVs (the header carries both; the factory samples are
-22050 Hz mono), and the Drum Set's empty pads at level 0. Write-up:
+Tried on a unit (24 Dec 2026): a mono WAV at 11025 Hz plays at its own pitch (the header carries the rate; the
+factory samples are 22050 Hz mono); a **stereo** WAV does not: the unit plays its interleaved data as mono, at half
+pitch with both channels mixed, so `plan_bank` refuses one. A Drum Set's empty pads at level 0 are silent, and the
+minimal image (no pattern or song) selects its Drum Set as the full one does. Write-up:
 https://github.com/jonnosan/jtx-undocumented-midi-details/blob/main/sr18/
 """
 from __future__ import annotations
@@ -172,6 +173,10 @@ def plan_bank(dump_dir, pads: dict, kit: int = 0, name: str = "BANK", keep_sound
         src = pathlib.Path(src)
         blob = sample_blob(src, 1 << 30)
         rate, ch, frames = _wav_info(src)
+        if ch != 1:
+            raise BankError(f"pad {pad}: {src.name} has {ch} channels. The SR-18 plays a sample's data as mono, so a "
+                            f"stereo file sounds at half pitch with its channels mixed (tried on a unit, 24 Dec 2026): "
+                            f"make it mono first")
         plan.pads.append(PadPlan(pad, str(src), f"{pad:02d}_{src.name}", len(blob), rate, ch, frames))
     plan.empty_pads = [p for p in range(1, PADS + 1) if p not in pads]
 
