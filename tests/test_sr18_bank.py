@@ -196,7 +196,7 @@ def test_cli_bank_build(dump, wavs, tmp_path):
 
 
 def test_a_stereo_wav_is_refused(dump, tmp_path):
-    """The unit plays a sample's data as mono: a stereo file sounded at half pitch, channels mixed (24 Dec 2026)."""
+    """A stereo file written this way sounded at half pitch, channels mixed, on a unit (24 Dec 2026)."""
     d = tmp_path / "st"
     d.mkdir()
     wav(d / "a_st.wav", 900, 22050, 2)

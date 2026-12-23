@@ -32,8 +32,9 @@ names an overwritten slot (it plays the new sample through its old zones), and e
 of them. `BankPlan` lists them; `write_bank` writes them to `bank.txt` and `bank.json`.
 
 Tried on a unit (24 Dec 2026): a mono WAV at 11025 Hz plays at its own pitch (the header carries the rate; the
-factory samples are 22050 Hz mono); a **stereo** WAV does not: the unit plays its interleaved data as mono, at half
-pitch with both channels mixed, so `plan_bank` refuses one. A Drum Set's empty pads at level 0 are silent, and the
+factory samples are 22050 Hz mono); a **stereo** WAV written this way does not: it played at half pitch with both
+channels mixed, so `plan_bank` refuses one. (The factory ROM holds 96 stereo samples, so something this builder
+does not set marks a sample as stereo: not yet known.) A Drum Set's empty pads at level 0 are silent, and the
 minimal image (no pattern or song) selects its Drum Set as the full one does. Write-up:
 https://github.com/jonnosan/jtx-undocumented-midi-details/blob/main/sr18/
 """
@@ -174,9 +175,8 @@ def plan_bank(dump_dir, pads: dict, kit: int = 0, name: str = "BANK", keep_sound
         blob = sample_blob(src, 1 << 30)
         rate, ch, frames = _wav_info(src)
         if ch != 1:
-            raise BankError(f"pad {pad}: {src.name} has {ch} channels. The SR-18 plays a sample's data as mono, so a "
-                            f"stereo file sounds at half pitch with its channels mixed (tried on a unit, 24 Dec 2026): "
-                            f"make it mono first")
+            raise BankError(f"pad {pad}: {src.name} has {ch} channels. A stereo file written this way played at half pitch "
+                            f"with its channels mixed (tried on a unit, 24 Dec 2026): make it mono first")
         plan.pads.append(PadPlan(pad, str(src), f"{pad:02d}_{src.name}", len(blob), rate, ch, frames))
     plan.empty_pads = [p for p in range(1, PADS + 1) if p not in pads]
 

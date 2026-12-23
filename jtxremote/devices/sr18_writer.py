@@ -319,8 +319,9 @@ def plan_install(dump_dir, upload_dir, keymaps):
         if s is None:
             raise WriteError(f"slot {r['slot']} ({r['file']}) is not a factory sample")
         blob = sample_blob(pathlib.Path(upload_dir) / r["file"], s.length)
-        if blob[6] != 1:  # the unit plays a sample's data as mono: stereo sounded at half pitch (24 Dec 2026)
-            raise WriteError(f"{r['file']}: {blob[6]} channels; the SR-18 plays a sample as mono, so it is refused")
+        if blob[6] != 1:  # a stereo sample written this way played at half pitch on a unit (24 Dec 2026)
+            raise WriteError(f"{r['file']}: {blob[6]} channels; a stereo sample written this way played at half pitch "
+                             f"on a unit, so it is refused")
         if len(blob) != int(r["bytes"]):
             raise WriteError(f"{r['file']}: {len(blob)} B built, slots.tsv says {r['bytes']}")
         edits.append((s.flash, blob, f"sample {r['file']} -> {s.id}"))
