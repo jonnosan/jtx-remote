@@ -726,7 +726,10 @@ class Panel:
     def running(self) -> bool:
         return self.d.peek(RUNNING, 1) != b"\x00"
 
-    def press(self, key):
+    @staticmethod
+    def code_of(key) -> int:
+        """A key by name (any case, as in KEYS) or by code, checked: RECORD SETUP (REFUSED_KEYS) and anything that is
+        not one of the panel's own codes (1..48) raise WriteError before a byte is sent."""
         if isinstance(key, str):
             if key.upper() not in KEYS:
                 raise WriteError(f"no key {key!r} (the names are in KEYS)")
@@ -739,6 +742,19 @@ class Panel:
         # (masked to a byte, say, so 0x109 would be RECORD SETUP) is not known.
         if type(code) is not int or code not in KEY_NAMES:
             raise WriteError(f"key code {code!r} is not one of the panel's keys (1..48 in KEYS); refused")
+        return code
+
+    def key_down(self, key):
+        """The key's key-down alone: it stays held (as a finger on it) until `key_up`. The same refusals as `press`.
+        A held key as a modifier (MUTE held while another key is pressed) is untested on a unit."""
+        self.call(BROADCAST, KEY_DOWN, self.code_of(key))
+
+    def key_up(self, key):
+        """The key's key-up alone (letting go of a key held with `key_down`). The same refusals as `press`."""
+        self.call(BROADCAST, KEY_UP, self.code_of(key))
+
+    def press(self, key):
+        code = self.code_of(key)
         self.call(BROADCAST, KEY_DOWN, code)
         self.call(BROADCAST, KEY_UP, code)
 

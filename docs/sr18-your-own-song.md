@@ -170,6 +170,10 @@ on) are untested. RECSET (RECORD SETUP) is refused: it froze the unit twice. The
 sat over the tables RECORD SETUP's first page jumps through (read from the code). The writer has moved since, but
 the key stays refused until it has been tried on a unit.
 
+In Python, `Panel.key_down(key)` and `Panel.key_up(key)` send a key's down and up alone, so a key can be held while
+others are pressed (a chord). They refuse what `press` refuses. A held key as a modifier (MUTE held while BASS is
+pressed, say) is untested on a unit.
+
 Or at the panel: the song is user song 00, and each of its patterns is a user pattern with its own Drum Set. With
 `demo_kit`, select user pattern 99 and play the PERC pads for the vocals and the DRUM pads for the hits; each pad
 plays its whole sample, however briefly you hit it (pads are one-shot unless their DECAY is 0, read from the

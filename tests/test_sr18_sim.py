@@ -532,6 +532,29 @@ def test_panel_keys_on_the_sim(monkeypatch):
     assert p.screen() == "Rock 1" and not sim.violations
 
 
+def test_panel_key_down_and_up_alone(monkeypatch):
+    """key_down and key_up each send one broadcast (a held key, then letting go); press is the two in turn. The
+    refusals of press hold for both, before anything is sent."""
+    d, sim = unit()
+    monkeypatch.setattr(W, "time", sim.clock)
+    p = W.Panel(d)
+    at = len(sim.fn_calls)
+    p.key_down("MUTE")
+    assert sim.fn_calls[at:] == [(W.BROADCAST, W.KEY_DOWN, 48)]
+    p.key_down(W.KEYS["BASS"])
+    p.key_up("bass")
+    p.key_up(48)
+    assert sim.fn_calls[at:] == [(W.BROADCAST, W.KEY_DOWN, 48), (W.BROADCAST, W.KEY_DOWN, 45),
+                                 (W.BROADCAST, W.KEY_UP, 45), (W.BROADCAST, W.KEY_UP, 48)]
+    at = len(sim.fn_calls)
+    for fn in (p.key_down, p.key_up):
+        for bad in (9, "RECSET", "recset", 0, 49, 9 + 0x100, -247, 9.0, True, "9", "nokey", "__class__"):
+            with pytest.raises(W.WriteError):
+                fn(bad)
+    assert sim.fn_calls[at:] == [] and not sim.violations
+    assert W.Panel.code_of("pad1") == 35 and W.Panel.code_of(20) == 20
+
+
 def test_a_poke_into_the_app_data_block_is_a_host_error():
     """The app's data block holds live switch tables: strict, a poke there raises; otherwise it is recorded, stored
     and answered (the unit only freezes later, when a page whose table was overwritten opens)."""
