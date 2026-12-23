@@ -545,3 +545,8 @@ def test_a_poke_into_the_app_data_block_is_a_host_error():
     assert bytes(sim.ram[0x00426000:0x00426010]) == bytes(16)
     W.load_writer(d)                                         # ours, where they are now, are fine
     assert W.op(d, W.OP_NOP) == 0 and len(sim.violations) == 1
+    d.poke(0x00625D3C, bytes(4))                             # the same table through the SDRAM mirror
+    assert len(sim.violations) == 2 and "data block" in sim.violations[-1]
+    d.poke(W.APP_DATA[1], bytes(4))                          # just past the block (0x42E6E2): not flagged
+    d.poke(W.APP_DATA[0] - 4, bytes(4))                      # just before it: not flagged
+    assert len(sim.violations) == 2

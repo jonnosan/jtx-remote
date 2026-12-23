@@ -111,6 +111,7 @@ FF_PAGE_AT = 0x001FFF00                # a 256-byte page of 0xFF for filling the
 # (read from the code; the hang matched, the fix is untested on a unit). Nothing of ours goes into APP_DATA.
 GAP = (0x001F35B8, 0x00200000)         # end of the sequencer's event pool .. 2 MB: nothing in the firmware uses it
 APP_DATA = (0x00425270, 0x0042E6E2)    # the app's loaded data block (the V2.07 monitor's own code is in it too)
+APP_DATA_MIRROR = (0x00625270, 0x0062E6E2)   # the same bytes seen 2 MB up (the SDRAM mirrors its lower 2 MB)
 BANK, WINDOW = 0x100000, 0x20000000
 OP_ERASE, OP_PROGRAM_BUF, OP_COPY, OP_HASH, OP_SF_WRITE, OP_SF_READ, OP_CALL, OP_NOP = 0, 3, 4, 5, 6, 7, 8, 0x7F
 OP_NOR_HASH, OP_VERSION = 9, 0x7E      # v2 only: hash NOR at an absolute offset; the stub's version
