@@ -192,8 +192,7 @@ def test_rmw_sector_on_the_sim(tmp_path):
     W.rmw_sector(d, s, bytes(sect), rom[s:s + W.SECTOR], **QUIET)
     assert bytes(sim.nor[s:s + W.SECTOR]) == bytes(sect)
     assert bytes(sim.nor[:s]) == rom[:s] and set(sim.nor[s + W.SECTOR:]) == {0xFF}
-    allowed = [(0x1F35B8, 0x200000), (W.FW_CODE, W.FW_CODE + len(W.FLASHWRITE)), (W.FW_PARAMS, W.FW_PARAMS + 16),
-               (S.FLASH_BANK_LATCH, S.FLASH_BANK_LATCH + 2)]
+    allowed = [W.GAP, (S.FLASH_BANK_LATCH, S.FLASH_BANK_LATCH + 2)]
     assert all(any(lo <= a and a + n <= hi for lo, hi in allowed) for a, n in sim.poked)
     assert not sim.violations
 
@@ -464,7 +463,7 @@ def test_v2_rmw_sector_under_notes_never_latches_from_the_host(tmp_path):
     assert bytes(sim.nor[s:s + W.SECTOR]) == bytes(sect)
     assert bytes(sim.nor[:s]) == nor[:s] and bytes(sim.nor[s + W.SECTOR:2 * W.BANK]) == nor[s + W.SECTOR:]
     assert "latch" not in _kinds([(w, m) for w, m in sim.transcript if m[0] == 0xF0])
-    allowed = [(0x1F35B8, 0x200000), (W.FW_PARAMS, W.FW_PARAMS + 16)]
+    allowed = [W.GAP]
     assert all(any(lo <= a and a + n <= hi for lo, hi in allowed) for a, n in sim.poked)
     assert not sim.violations
 
@@ -531,3 +530,18 @@ def test_panel_keys_on_the_sim(monkeypatch):
     p.press(W.KEYS["PAD3"])                                   # recorded, changes nothing here
     assert (W.BROADCAST, W.KEY_DOWN, 37) in sim.fn_calls and (W.BROADCAST, W.KEY_UP, 37) in sim.fn_calls
     assert p.screen() == "Rock 1" and not sim.violations
+
+
+def test_a_poke_into_the_app_data_block_is_a_host_error():
+    """The app's data block holds live switch tables: strict, a poke there raises; otherwise it is recorded, stored
+    and answered (the unit only freezes later, when a page whose table was overwritten opens)."""
+    d, _ = unit(_build_rom())
+    with pytest.raises(M.SimRuleBroken, match="data block"):
+        d.poke(0x00425D3C, bytes(4))                         # the menu editor's switch table (the old v1 place)
+    sim = M.SimSR18(strict=False)
+    d = S.SR18(sim, reply_timeout=0.2)
+    d.poke(0x00426000, bytes(16))                            # the old params block
+    assert any("data block" in v for v in sim.violations) and not sim.wedged
+    assert bytes(sim.ram[0x00426000:0x00426010]) == bytes(16)
+    W.load_writer(d)                                         # ours, where they are now, are fine
+    assert W.op(d, W.OP_NOP) == 0 and len(sim.violations) == 1

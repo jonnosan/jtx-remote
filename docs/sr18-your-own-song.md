@@ -166,7 +166,9 @@ jtx-remote --port "MIDI" sr18 press PAD1     # any panel key by name or code
 
 The key names are `sr18_writer.KEYS` (the firmware's own key numbers): SONG, DRUMSET, EFFECTS, ERASE, STOP, SAVE,
 SYSSET and REC have been tried on a unit; the rest (PLAY, the pads, NUM0-NUM9, DEC/INC, PAGE_LEFT/PAGE_RIGHT and so
-on) are untested. RECSET (RECORD SETUP) is refused: it froze the unit twice.
+on) are untested. RECSET (RECORD SETUP) is refused: it froze the unit twice. The likely cause is that the writer then
+sat over the tables RECORD SETUP's first page jumps through (read from the code). The writer has moved since, but
+the key stays refused until it has been tried on a unit.
 
 Or at the panel: the song is user song 00, and each of its patterns is a user pattern with its own Drum Set. With
 `demo_kit`, select user pattern 99 and play the PERC pads for the vocals and the DRUM pads for the hits; each pad

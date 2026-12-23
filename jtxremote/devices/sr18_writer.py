@@ -3,8 +3,8 @@ data (`restore`), back to the factory sound ROM (`factory_rom`), the check that 
 (`check_factory`, against a known set's sector hashes: `sr18_factory`), and the remote panel (screen, keys,
 transport).
 
-All of it runs a small RAM stub of ours (`FLASHWRITE`, 656 bytes, poked to 0x425D00 and run by the monitor's
-`call`; parameters at 0x426000). Its ops: 0 erase a 128 KB NOR sector, 3 program a RAM buffer into it, 4 copy a
+All of it runs a small RAM stub of ours (`FLASHWRITE`, 656 bytes, poked to 0x1FD000 and run by the monitor's
+`call`; parameters at 0x1FD400). Its ops: 0 erase a 128 KB NOR sector, 3 program a RAM buffer into it, 4 copy a
 NOR sector to RAM, 5 hash a range (h = 5381; per LE 16-bit word h = h*33 + w), 6 write the serial flash through
 the firmware's own page writer, 7 read it, 8 call a firmware function with two arguments.
 
@@ -38,8 +38,10 @@ boot loader tests only the lower 2 MB of each, and every buffer and heap stops t
 So 0x200000 is the app's own code (a store at 0x200210 overwrote a handler the main loop runs and stopped the
 monitor, as measured), and 0x300000 is the sequencer's event pool. The staging buffer is therefore the 48 KB gap
 between the end of the event pool (0x1F35B8) and 2 MB, which nothing in the firmware uses, and sectors are written
-32 KB at a time. Never more than 6 pokes without a call between; keep the sequencer stopped and send no notes while
-the NOR is written (playing a sample re-latches the bank). Key code 9 (RECORD SETUP) has frozen the unit: refused.
+32 KB at a time; the stubs and their params are in the same gap (`GAP`), never in the app's data block (`APP_DATA`;
+see FF_PAGE_AT). Never more than 6 pokes without a call between; keep the sequencer stopped and send no notes while
+the NOR is written (playing a sample re-latches the bank). Key code 9 (RECORD SETUP) has frozen the unit: refused
+(very likely through the stub's old place in APP_DATA; until that is seen on a unit, still refused).
 Write-up: https://github.com/jonnosan/jtx-undocumented-midi-details/blob/main/sr18/
 """
 from __future__ import annotations
@@ -53,7 +55,7 @@ from .sr18 import MON_MAX_POKE
 from .sr18_soundrom import SECTOR, DumpReader, SoundRom
 
 FLASHWRITE = bytes.fromhex(
-    "00e80000e3050de100604de142002ca06da000e1000040e1002028501832040c1c18086004083a18106004081418186004085c1820600408"
+    "00e80000e3050de100d44de11f002ca06da000e1000040e1002028501832040c1c18086004083a18106004081418186004085c1820600408"
     "8c1828600408921830600408a31838600408c01840600408c818cf209100cd20370000e3e40020e1aa0000e3cc0020e1550000e3d20020e1"
     "800000e3c40020e1aa0000e3c00020e1550000e3c6008061189700e3e40000e3ea0000e3d4004700ac20370000e3c30020e1aa0000e3ab00"
     "20e1550000e3b1002861189700e3cf00eea00630f867189700e3c900a9ac53321630020c051808941096fa67fb2f4861189700e3bc0000e3"
@@ -66,13 +68,12 @@ FLASHWRITE = bytes.fromhex(
     "140048e1c0ff0091100008e1040748e1c0ff0860009708e1140048e1c0ff0091100003e1000443e10000fb67030cfe13100001e1ffff41e1"
     "1000189508e1140048e1c0ff03911a9523e1400018549a5410080518f967010c0218f02f10000000"
 )
-FW_CODE, FW_PARAMS = 0x00425D00, 0x00426000
+FW_CODE, FW_PARAMS = 0x001FD000, 0x001FD400     # FW_PARAMS is built into both stubs (their `.equ FW_PARAMS`)
 # FLASHWRITE v2 (1016 bytes; the same params block and op numbers): absolute NOR offsets, the bank latch written by
-# the stub with interrupts masked, refusals below 0x80000 / past 32 MB / across a bank. UNTESTED ON A UNIT. It does
-# not fit v1's 768-byte room below the params, so it is poked at 0x1FC000, the top of the free SDRAM gap, just above
-# the 32 KB staging buffer (v1 can stay loaded beside it). Its last word is V2_SIG.
+# the stub with interrupts masked, refusals below 0x80000 / past 32 MB / across a bank. UNTESTED ON A UNIT. It is
+# poked at 0x1FC000, just above the 32 KB staging buffer (v1 can stay loaded beside it). Its last word is V2_SIG.
 FLASHWRITE_V2 = bytes.fromhex(
-    "00e80000e3050de100604de142002ca06da0eea0040c3018186004086d1820600408b01828600408f3183060040803193860040820194060"
+    "00e80000e3050de100d44de11f002ca06da0eea0040c3018186004086d1820600408b01828600408f3183060040803193860040820194060"
     "0408281948600408c11820e17e0004080818086004080a181060040807182d2100e1020040e15746e62000e1050040e1d0bae12000e10200"
     "40e1d0badc2000e1ffff40e101000554000cf51306e1000046e1020000e1000040e1080000e31301000cc910370000e34c01000cfb100530"
     "00e3270100e36b0120e1aa0000e3530120e1550000e3590120e1800000e34b0120e1aa0000e3470120e1550000e34d018061189700e36b01"
@@ -103,6 +104,13 @@ V2_ERRORS = {E_RANGE: "refused: below the sound ROM, past 32 MB or across a bank
 BUF = 0x001F4000                       # 32 KB staging buffer in the free gap above the event pool (see above)
 STAGE = 0x8000                         # bytes staged at a time (a quarter of a sector)
 FF_PAGE_AT = 0x001FFF00                # a 256-byte page of 0xFF for filling the user memory; also in the gap
+# Everything above is poked into the free gap GAP. Until 23 Dec 2026 v1 and the params sat at 0x425D00 / 0x426000,
+# in the app's loaded data block APP_DATA: that block is assert text but also the page code's `switch` jump tables
+# (the menu editor's at 0x425D3C, the confirm editor's at 0x425D18, the number editor's at 0x425FF0), so opening a
+# menu page (RECORD SETUP, most of SYSTEM SETUP) while v1 was loaded jumped into the stub's bytes and froze the unit
+# (read from the code; the hang matched, the fix is untested on a unit). Nothing of ours goes into APP_DATA.
+GAP = (0x001F35B8, 0x00200000)         # end of the sequencer's event pool .. 2 MB: nothing in the firmware uses it
+APP_DATA = (0x00425270, 0x0042E6E2)    # the app's loaded data block (the V2.07 monitor's own code is in it too)
 BANK, WINDOW = 0x100000, 0x20000000
 OP_ERASE, OP_PROGRAM_BUF, OP_COPY, OP_HASH, OP_SF_WRITE, OP_SF_READ, OP_CALL, OP_NOP = 0, 3, 4, 5, 6, 7, 8, 0x7F
 OP_NOR_HASH, OP_VERSION = 9, 0x7E      # v2 only: hash NOR at an absolute offset; the stub's version
@@ -192,9 +200,12 @@ def ram_hash(d, addr, length, stub=V1):
 
 def poke_image(d, addr, data, base=None, stub=V1):
     """Poke `data` at `addr` (only the chunks that differ from `base`, if given), a bare call every RUN pokes."""
-    if not (BUF <= addr and addr + len(data) <= 0x200000) and addr != FW_CODE:
+    if not (BUF <= addr and addr + len(data) <= GAP[1]):
         raise WriteError(f"{addr:#x}+{len(data)}: outside the staging gap; refused")
-    if stub is V2 and addr < FW_CODE_V2 + len(FLASHWRITE_V2) and addr + len(data) > FW_CODE_V2:
+    over = lambda lo, n: addr < lo + n and addr + len(data) > lo
+    if over(FW_CODE, len(FLASHWRITE)) or over(FW_PARAMS, 16):
+        raise WriteError(f"{addr:#x}+{len(data)}: over the v1 stub or the params; refused")
+    if stub is V2 and over(FW_CODE_V2, len(FLASHWRITE_V2)):
         raise WriteError(f"{addr:#x}+{len(data)}: over the v2 stub; refused")
     op(d, OP_NOP, stub=stub)
     n = 0

@@ -217,7 +217,10 @@ The flash writer: `install` and `factory-rom` use the RAM stub that has written 
 offsets in the flash bank the host latched; playing a sample re-latches the bank, so keep the sequencer stopped
 and other MIDI sources unplugged while it runs. `--stub v2` uses a newer stub that takes absolute offsets, latches
 the bank itself with interrupts masked, and refuses anything below the sound ROM. **v2 is untested on a unit**
-(proved only in an instruction-level simulator), so it is used only when asked for.
+(proved only in an instruction-level simulator), so it is used only when asked for. Both stubs, their parameters and
+the staging buffer sit in a stretch of RAM the firmware never uses (`0x1F35B8` up to 2 MB), outside the app's own
+data. That data holds the tables the menu pages jump through, so a stub poked there freezes the unit when a menu page
+opens (read from the code; the stubs' current place has not yet been tried on a unit).
 
 ### Back to stock 1.02
 

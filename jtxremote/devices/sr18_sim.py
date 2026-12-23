@@ -14,6 +14,11 @@ wedges (`strict=False`: no more replies until `power_cycle()`):
   unit) do not count;
 - a peek or poke of the Blackfin core MMRs (>= 0xFFE00000) halts the unit;
 - a poke into 0x200210-0x20023F (live app code; measured) wedges it;
+- a poke into the app's loaded data block 0x425270-0x42E6E2 (`sr18_writer.APP_DATA`: assert text, but also the
+  page code's `switch` jump tables) is refused as a host error: the unit stores it and answers, and freezes later,
+  when a page whose table was overwritten is opened (read from the code: the 19 Dec RECORD SETUP hang, with the v1
+  stub then at 0x425D00). Neither the host nor the V2.07 monitor itself writes there (the monitor's only stores are
+  the poke's own bytes, its stack and the UART), so nothing is exempt. Not strict: recorded and stored;
 - key code 9 (RECORD SETUP) posted through the stub freezes it;
 - the stub called before it is loaded crashes it;
 - an erase or program below the sound ROM (0x80000: boot loader, app, directory start) through the v1 stub is
@@ -284,6 +289,9 @@ class SimSR18:
             return self._break(f"poke {a:#x}: the core MMRs halt the unit", wedge=True)
         if a < WEDGE_POKES[1] and a + len(data) > WEDGE_POKES[0]:
             return self._break(f"poke {a:#x}: live app code at {WEDGE_POKES[0]:#x}; the monitor stops", wedge=True)
+        if a < W.APP_DATA[1] and a + len(data) > W.APP_DATA[0]:
+            self._break(f"poke {a:#x}+{len(data)}: the app's data block {W.APP_DATA[0]:#x}-{W.APP_DATA[1]:#x} "
+                        f"(live switch tables); a page opened later freezes the unit", wedge=False)
         in_stub = any(st.at <= a and a + len(data) <= st.at + len(st.code) for st in (W.V1, W.V2))
         if not in_stub and a != S.FLASH_BANK_LATCH:
             self.pokes_since_call += 1

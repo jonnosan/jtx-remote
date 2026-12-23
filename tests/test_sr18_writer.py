@@ -314,7 +314,7 @@ def test_dump_rom_resumes_compares_and_writes_sums(tmp_path, monkeypatch):
 
 def test_writes_stage_only_in_the_free_gap(monkeypatch):
     """The SDRAM above 2 MB mirrors the app (0x200000 = its code, 0x300000 = the event pool): every data poke must
-    land in the gap between the event pool's end (0x1F35B8) and 2 MB, or be the stub, its params or the bank latch."""
+    land in the gap between the event pool's end (0x1F35B8) and 2 MB (the stub and its params are there too)."""
     dump = _dump()
     u = Fake(dump)
     W.load_writer(u)
@@ -324,18 +324,46 @@ def test_writes_stage_only_in_the_free_gap(monkeypatch):
     assert bytes(u.nor[s:s + SECTOR]) == sect
     syx, _ = _restore_syx()
     W.restore(u, syx, log=lambda *_: None)
-    allowed = [(0x1F35B8, 0x200000), (W.FW_CODE, W.FW_CODE + len(W.FLASHWRITE)), (W.FW_PARAMS, W.FW_PARAMS + 16)]
     for a, n in u.poked:
-        assert any(lo <= a and a + n <= hi for lo, hi in allowed), hex(a)
+        assert W.GAP[0] <= a and a + n <= W.GAP[1], hex(a)
 
 
 def test_the_v2_stub_blob_and_where_it_lives():
     """v2 is poked above the staging buffer, below the 0xFF page, and carries its signature as its last word."""
     assert len(W.FLASHWRITE_V2) == 1016 and W.FLASHWRITE_V2[-4:] == struct.pack("<I", W.V2_SIG)
     assert W.BUF + W.STAGE <= W.FW_CODE_V2 and W.FW_CODE_V2 + len(W.FLASHWRITE_V2) <= W.FF_PAGE_AT
-    assert W.FW_CODE + len(W.FLASHWRITE) <= W.FW_PARAMS                  # v1 still fits below the params
     with pytest.raises(W.WriteError, match="over the v2 stub"):
         W.poke_image(Fake(), W.FW_CODE_V2 - 16, bytes(32), stub=W.V2)
+
+
+def test_nothing_of_ours_in_the_app_data_block():
+    """The stubs, their params, the staging buffer and the 0xFF page are all in the free gap, none overlapping
+    another, and none in the app's data block (its switch tables froze the unit when v1 and the params sat there)."""
+    regions = {"v1": (W.FW_CODE, len(W.FLASHWRITE)), "params": (W.FW_PARAMS, 16),
+               "v2": (W.FW_CODE_V2, len(W.FLASHWRITE_V2)), "buf": (W.BUF, W.STAGE), "ff": (W.FF_PAGE_AT, W.SF_PAGE)}
+    spans = {k: (a, a + n) for k, (a, n) in regions.items()}
+    for k, (lo, hi) in spans.items():
+        assert W.GAP[0] <= lo and hi <= W.GAP[1], k
+        assert hi <= W.APP_DATA[0] or lo >= W.APP_DATA[1], k
+        for k2, (lo2, hi2) in spans.items():
+            assert k == k2 or hi <= lo2 or hi2 <= lo, (k, k2)
+
+
+def test_both_stubs_load_the_params_address_the_host_pokes():
+    """Each stub's P5 (its params pointer) is built in as `P5.L = lo; P5.H = hi` right after its prologue: it must
+    be FW_PARAMS, or every op would read its arguments from somewhere else."""
+    want = bytes.fromhex("0de1") + struct.pack("<H", W.FW_PARAMS & 0xFFFF) + bytes.fromhex("4de1") + \
+        struct.pack("<H", W.FW_PARAMS >> 16)
+    for code in (W.FLASHWRITE, W.FLASHWRITE_V2):
+        assert code[6:14] == want
+        assert code.count(bytes.fromhex("0de1")) == 1          # the only P5.L = imm16 in the stub
+
+
+def test_poke_image_keeps_off_the_v1_stub_and_the_params():
+    W.load_writer(Fake(_dump()))
+    for addr in (W.FW_CODE + 0x100, W.FW_PARAMS - 8):
+        with pytest.raises(W.WriteError, match="over the v1 stub or the params"):
+            W.poke_image(Fake(), addr, bytes(32))
 
 
 def test_cli_write_options():
