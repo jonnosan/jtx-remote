@@ -6,7 +6,7 @@ import pytest
 
 from jtxremote.core import cli
 from jtxremote.devices import pyramid as P
-from jtxremote.firmware import pyraos_403_m2 as fw
+from jtxremote.firmware import pyraos_403_m3 as fw
 
 
 def no_sleep(monkeypatch):
@@ -120,8 +120,8 @@ def test_capture_keys():
 
 # ---- firmware ------------------------------------------------------------------------------------------------
 def test_firmware_constants_and_refusal():
-    assert len(fw.BLOB) == 1286 and len(fw.SPLICES) == 5
-    assert all(len(exp) == 8 and len(new) == 8 for _, exp, new in fw.SPLICES)
+    assert len(fw.BLOB) == 1328 and len(fw.SPLICES) == 8
+    assert all(len(exp) == len(new) and len(new) in (4, 8) for _, exp, new in fw.SPLICES)
     with pytest.raises(fw.FirmwareError):
         fw.build_image(b"\x00" * 1000)            # not stock 4.03
 

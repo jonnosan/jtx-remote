@@ -1,7 +1,7 @@
-"""Squarp Pyramid (MK1) plugin, over the PyraOS 4.03-M2 firmware.
+"""Squarp Pyramid (MK1) plugin, over the PyraOS 4.03-M3 firmware.
 
 Capabilities: RemotePanel (press / chord / turn / read-screen / keys / map / watch), Monitor (ping / peek / poke / call),
-Firmware (build the 4.03-M2 image from your own stock, and flash help). The protocol is `F0 7D <op> … F7`; key
+Firmware (build the 4.03-M3 image from your own stock, and flash help). The protocol is `F0 7D <op> … F7`; key
 injection is a CALL of the panel dispatcher, and the screen is read by PEEK-ing the framebuffer. The protocol and
 the patch are documented at https://github.com/jonnosan/jtx-undocumented-midi-details (pyramid/).
 
@@ -19,7 +19,7 @@ from typing import ClassVar
 
 from ..core.capabilities import Firmware, Monitor, RemotePanel
 from ..core.registry import register
-from ..firmware import pyraos_403_m2 as fw
+from ..firmware import pyraos_403_m3 as fw
 
 HDR = 0x7D
 SET_FLAGS, PEEK, PEEK_DATA, POKE = 0x10, 0x50, 0x51, 0x52
@@ -131,7 +131,7 @@ class PyramidError(RuntimeError):
 
 @register("pyramid")
 class Pyramid(RemotePanel, Monitor, Firmware):
-    """Squarp Pyramid on PyraOS 4.03-M2, over a Port (`send`/`recv`). Pass `port=None` for firmware-only use."""
+    """Squarp Pyramid on PyraOS 4.03-M3, over a Port (`send`/`recv`). Pass `port=None` for firmware-only use."""
 
     def __init__(self, port=None, reply_timeout: float = 1.0, settle: float = 0.3, tap: float = 0.05):
         self.port = port
@@ -287,7 +287,7 @@ class Pyramid(RemotePanel, Monitor, Firmware):
 
 # ---- a simulated Pyramid (a Port) for tests -----------------------------------------------------------------
 class FakePyramid:
-    """A fake Port modelling a Pyramid on PyraOS 4.03-M2: answers PEEK/POKE/CALL/SET_FLAGS and tees keys when
+    """A fake Port modelling a Pyramid on PyraOS 4.03-M3: answers PEEK/POKE/CALL/SET_FLAGS and tees keys when
     KEY_DUP is on. `press_physical(type, code)` simulates a panel press."""
 
     MODE_BYTE: ClassVar[dict] = {0xF0: ord("L"), 0xF1: ord("S"), 0xF2: ord("T"), 0xF3: ord("Q"), 0xF4: ord("F")}
