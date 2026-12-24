@@ -61,7 +61,7 @@ def normalise(plan, slack=8):
     """Put every event where the unit can play it. A vocal piece (songkit splits a long phrase into pieces, all
     listed on the pattern where the phrase starts) moves to the pattern its absolute time falls in, and its sample
     joins that pattern's PERC pads. A drum or BASS event up to `slack` ticks past its pattern's end is clamped to
-    the last tick (songkit's later fix, 2d39625); a BASS key means something only in its own pattern's keymap, so
+    the last tick (songkit's later fix, a78a835); a BASS key means something only in its own pattern's keymap, so
     those can't move. Returns a list of what changed."""
     tpq, pats, said = plan["ticks_per_quarter"], plan["patterns"], []
     starts = [(int(p["first_bar"]) - 1) * 4 * tpq for p in pats]
