@@ -20,8 +20,10 @@ at a few reads a second they alias against the blinking; the reader runs its own
 states. The TEMPO light's pulses (10-60 ms a beat) are too short to catch: draw it from the tempo and the run flag.
 
 What each indicator bit is called is inferred from where it sits on the glass and which pages set it (the code that
-sets each bit is read); bits 18 and 23 have no known glass text (`EQ_COMP`, `REVERB` are guesses), nor which of bits
-3 and 27 is DRUMSET and which EDITED. Which light is which comes from the key codes; LEDs 7, 9, 15, 17 are never
+sets each bit is read); bits 18 and 23 have no known glass text (`EQ_COMP`, `REVERB` are guesses). Bits 3 and 27 are
+written together (0x08000008, `ui\\uidrumset.c`) and light DRUMSET EDITED on the DRUM SET and EFFECTS pages once the
+current kit is edited (seen on a unit, 25 Dec 2026: with COMP/EQ and REVERB also lit, so bits 18 and 23 are those two
+words, which one each still unknown). Which light is which comes from the key codes; LEDs 7, 9, 15, 17 are never
 addressed. Whether the SR-18's pads have lights at all is not checked.
 """
 from __future__ import annotations
