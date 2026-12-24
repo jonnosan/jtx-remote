@@ -141,14 +141,61 @@ def build_v207(stock: bytes) -> bytes:
     return out
 
 
-def stream_update(port, syx: bytes, *, progress=None) -> int:
-    """Send a firmware update `.syx` to a unit in Download Ready, paced by `D.gaps(msgs)` (each message's line
-    time at 31250 baud x 1.3, plus 15 ms; no erase wait: the loader erases each 128 KB sector as a block starts on
-    one and keeps up at this pace). One-way: the loader writes as it goes; a glitch stops it (power-cycle,
-    Download Ready, resend)."""
+APP_AT = 0x20000                             # the app's NOR offset: the update's first block loads here
+PAGE = 32                                    # the loader programs each block in 32-byte pages from its load address
+
+
+def block_layout(msgs) -> list[tuple[int, int]]:
+    """(load address, image-byte length) of each update message, from its raw block."""
+    out = []
+    for m in msgs:
+        raw = decode_message(m)
+        n = len(raw) - TRAILER
+        if n <= 0:
+            raise ValueError("short message")
+        out.append((int.from_bytes(raw[n:n + 4], "little"), n))
+    return out
+
+
+def sector_start_messages(msgs) -> list[int]:
+    """Indexes of the messages whose block holds a page at a 128 KB-aligned NOR address: the loader erases that
+    sector, synchronously, before programming the page. Pages run every PAGE bytes from the block's load address.
+    V2.07 (and stock 1.02): messages 0, 682 and 1365 (0x20000, 0x40000, 0x60000)."""
+    return [k for k, (addr, n) in enumerate(block_layout(msgs))
+            if any((addr + p) % D.SECTOR == 0 for p in range(0, n, PAGE))]
+
+
+def update_gaps(msgs, erase_wait: float = D.ERASE_WAIT) -> list[float]:
+    """The wait after each message of a firmware update: `D.message_gap` of its length, except `erase_wait` after
+    each `sector_start_messages` one. During the erase the loader's 2,047-byte receive ring keeps filling with no
+    flow control, so an erase longer than about 0.65-1 s at the line rate drops bytes and the loader hangs at
+    'Csum!' (seen on a unit, 25 Dec 2026)."""
+    starts = set(sector_start_messages(msgs))
+    return [erase_wait if k in starts else D.message_gap(len(m)) for k, m in enumerate(msgs)]
+
+
+def update_image(syx: bytes) -> bytes:
+    """The decoded app image an update file writes: its blocks' image bytes laid end to end, checked to load
+    contiguously from APP_AT (so NOR address = APP_AT + image offset). Raises ValueError otherwise."""
+    msgs = D.split_messages(syx)
+    out = bytearray()
+    for k, (m, (addr, n)) in enumerate(zip(msgs, block_layout(msgs))):
+        if addr != APP_AT + len(out):
+            raise ValueError(f"message {k} loads at {addr:#x}, not {APP_AT + len(out):#x}: "
+                             f"not one contiguous app image")
+        out += decode_message(m)[:n]
+    return bytes(out)
+
+
+def stream_update(port, syx: bytes, *, erase_wait: float = D.ERASE_WAIT, progress=None) -> int:
+    """Send a firmware update `.syx` to a unit in Download Ready, paced by `update_gaps(msgs)`: each message's line
+    time at 31250 baud x 1.3, plus 15 ms, and `erase_wait` (4 s) after each message that starts a 128 KB sector (the
+    loader erases it with no flow control; without the wait it drops bytes and hangs at 'Csum!'). One-way: the
+    loader writes as it goes; a glitch stops it (power-cycle, Download Ready, resend the WHOLE file: a part resend
+    would erase a sector at its first sector-start block). `sr18 firmware-verify` checks it landed."""
     import time
     msgs = D.split_messages(syx)
-    for k, (m, wait) in enumerate(zip(msgs, D.gaps(msgs))):
+    for k, (m, wait) in enumerate(zip(msgs, update_gaps(msgs, erase_wait))):
         port.send(m)
         time.sleep(wait)
         if progress and (k % 100 == 0 or k == len(msgs) - 1):

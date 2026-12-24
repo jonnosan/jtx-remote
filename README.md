@@ -29,7 +29,7 @@ A plugin per device declares which of three capabilities the unit exposes:
 | `orbit9090` | ✓ | | | E-mu Orbit 9090 (V2), its **stock** front panel (6 switches + a 2×16 character screen with a cursor and LEDs). No `map` (it has no screen-event tee); the data wheel is the `down`/`up` keys |
 | `e6400` | ✓ | ✓ | ✓ | E-mu E6400 and its Classic E4 siblings. Panel (press keys, read the 240×64 screen, `draw` to it, `map` the unit's own key presses) on **stock EOS 4.62** — E-mu's [PEPtalk](https://github.com/jonnosan/jtx-undocumented-midi-details/tree/main/e6400) protocol, prior art credited there; the monitor on **EOS 4.63** (`flash` builds that image from your stock 4.62 floppy). No `chord` (the panel has no key-combination surface) |
 | `dsp1000p` | | ✓ | ✓ | Behringer DSP1000P (Virtualizer Pro), via our **firmware 2.0** (an EPROM swap: `flash` builds the image to burn from *your own* REV 1.0a read, D3/D4-exchanged for the board, `--27c512` for a doubled 64 KB image). Monitor over IRAM, code, the EEPROM and the DSP's coefficients (flat addresses `space << 16 \| addr`); `status` (version, tempo, sync page, effect), `meters` (the 2.0 meter stream). 2.0 itself adds tempo sync, synced LFOs, freeze, tap tempo: see the write-up |
-| `sr18` | | ✓ | | Alesis SR-18 (and the shared-board Akai XR20), via the **V2.07** monitor firmware (ping/peek/poke/call; built from your own stock update with `sr18 firmware-build`). Adds a remote per-layer MIDI-channel set the stock unit has no path to (`channel`/`set_channel`, `--persist`/`save_setup` writing the serial-flash setup), and **reads the factory sound ROM** — `read_bank`/`read_flash` plus `catalogue`/`get-sample`/`get-sound`, which decode the 32 MB banked NOR into samples, sounds and kits and export a sample as WAV. Built from the firmware image and our own RE. Builds the V2.07 firmware from your stock update and sends it (`firmware-build`/`firmware-send`), writes a song's samples into the sound ROM and its patterns into the user memory (`install`/`restore`), and runs the panel remotely (`screen`, `press`, `chord`, `play`, `stop`; keys are pressed through the app's idle key bytes, so a held key is really held: `sr18 chord MUTE DRUM` mutes the drums): see "Songs for the SR-18" |
+| `sr18` | | ✓ | | Alesis SR-18 (and the shared-board Akai XR20), via the **V2.07** monitor firmware (ping/peek/poke/call; built from your own stock update with `sr18 firmware-build`). Adds a remote per-layer MIDI-channel set the stock unit has no path to (`channel`/`set_channel`, `--persist`/`save_setup` writing the serial-flash setup), and **reads the factory sound ROM** — `read_bank`/`read_flash` plus `catalogue`/`get-sample`/`get-sound`, which decode the 32 MB banked NOR into samples, sounds and kits and export a sample as WAV. Built from the firmware image and our own RE. Builds the V2.07 firmware from your stock update and sends it (`firmware-build`/`firmware-send`, and `firmware-verify` to check it landed), writes a song's samples into the sound ROM and its patterns into the user memory (`install`/`restore`), and runs the panel remotely (`screen`, `press`, `chord`, `play`, `stop`; keys are pressed through the app's idle key bytes, so a held key is really held: `sr18 chord MUTE DRUM` mutes the drums): see "Songs for the SR-18" |
 
 More to come. (The E6400 was previously the standalone
 [e6400-remote](https://github.com/jonnosan/e6400-remote), now folded in here; that project is frozen.)
@@ -169,10 +169,14 @@ interface the SR-18 is on (`jtx-remote --list-ports`); WORK is the song's work f
 ```sh
 # 1. the V2.07 monitor firmware, built from Alesis' own 1.02 update (checked by SHA-256, both ways)
 jtx-remote sr18 firmware-build ld32-app-1.02.syx v207.syx
-#    hold REC while powering on until "Download Ready", then (about 4 minutes):
+#    hold REC while powering on until "Download Ready", then (about 4 minutes; it waits 4 s after each block that
+#    starts a 128 KB sector, while the loader erases it):
 jtx-remote --port "MIDI" sr18 firmware-send v207.syx
 #    power-cycle; the monitor should answer:
 jtx-remote --port "MIDI" sr18 ping
+#    check every app byte landed (read only, about 1 s: the NOR hashed on the unit a 128 KB piece at a time against
+#    the file). On a mismatch send the WHOLE file again; never a part (a block at a sector start erases the sector):
+jtx-remote --port "MIDI" sr18 firmware-verify v207.syx
 jtx-remote --port "MIDI" sr18 identify     # Alesis SR-18 or Akai XR20 (the app's product byte), read only
 
 # 2. copy the factory sound ROM first: it is the way back (read only; about 6 hours over DIN; resumable;

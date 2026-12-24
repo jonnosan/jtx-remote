@@ -257,6 +257,41 @@ def firmware_send(dev, rest, out):
     out(f"sending {what} ({len(FW.D.split_messages(syx))} messages) — do not touch the unit or the cable")
     n = FW.stream_update(dev.port, syx, progress=lambda k, t: out(f"  {k}/{t}"))
     out(f"sent {n} messages. The unit writes as it receives; when its display settles, power-cycle it.")
+    if what == "V2.07":
+        out(f"Then check every byte landed (read only):  jtx-remote --port NAME sr18 firmware-verify {pos[0]}")
+
+
+RESEND = ("Send the WHOLE update again: power-cycle holding REC until 'Download Ready', then firmware-send the same "
+          "file. Never a part of it: a block at a 128 KB sector start erases that whole sector.")
+
+
+def firmware_verify(dev, rest, out):
+    """Read only: hash the app's NOR on the unit (V2.07 running) against the V2.07 update file's image, a 128 KB
+    piece at a time (`sr18_writer.verify_app`, the v2 stub's NOR hash). Exits non-zero on any mismatch, with the
+    advice to resend the whole file."""
+    pos, _, _ = _parse(rest, valopts=())
+    if not pos:
+        raise SystemExit("usage: jtx-remote --port NAME sr18 firmware-verify V2.07.syx  (unit running V2.07)")
+    from . import sr18_firmware as FW
+    from . import sr18_writer as W
+    syx = pathlib.Path(pos[0]).read_bytes()
+    if FW.identify(syx) != "V2.07":
+        raise SystemExit(f"refused: {pos[0]} is not the V2.07 build (only V2.07 has the monitor this check needs)")
+    image = FW.update_image(syx)
+    try:
+        d = _unit(dev, out)
+    except SystemExit as e:
+        raise SystemExit(f"{e.code}\nIf the unit doesn't come up on V2.07 after a send, it did not land. {RESEND}")
+    bad = W.verify_app(d, image, stub=W.V2)
+    if not bad:
+        out(f"V2.07 verified: all {len(image)} app bytes on the unit's NOR match {pos[0]} "
+            f"({-(-len(image) // W.SECTOR)} pieces hashed on the unit).")
+        return
+    for at, n, unit, want in bad:
+        out(f"  NOR {at:#x}+{n:#x}: the unit hashes {unit:#010x}, the file {want:#010x}")
+    out(f"{len(bad)} piece(s) of the app did not land as sent (the loader can skip a block after a misjudged "
+        f"erase, leaving 0xFF).\n{RESEND}")
+    raise SystemExit("firmware not verified")
 
 
 ROM_LOST = ("Stock 1.02 has no monitor: after it, the sound ROM can't be checked or rewritten over MIDI. Every sample "
@@ -601,6 +636,7 @@ def verbs():
         "send-recovery": (True, send_recovery),
         "firmware-build": (False, firmware_build),
         "firmware-send": (True, firmware_send),
+        "firmware-verify": (True, firmware_verify),
         "check-factory": (True, check_factory),
         "identify": (True, identify),
         "bank": (False, bank),

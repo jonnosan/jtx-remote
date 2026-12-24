@@ -75,3 +75,73 @@ def test_apply_edits_refuses_wrong_stock_bytes_and_overruns():
 def test_apply_edits_with_no_edits_is_the_identity():
     _, syx = _synthetic_update()
     assert F.apply_edits(syx, []) == syx
+
+
+# ---- pacing an update: the erase wait after each block that starts a 128 KB sector -------------------------------
+APP_LEN = 327_632                                        # V2.07's decoded app: 1706 blocks of 192 bytes + one of 80
+
+
+def v207_shaped_update(n=APP_LEN, seed=5):
+    """An update file with V2.07's message layout (192-byte blocks from 0x20000, a short last one) over synthetic
+    bytes (no Alesis bytes): (image, syx)."""
+    image = b"".join(hashlib.sha256(bytes([seed]) + k.to_bytes(4, "little")).digest()
+                     for k in range(-(-n // 32)))[:n]
+    out = bytearray()
+    for o in range(0, n, D.BLOCK):
+        data = image[o:o + D.BLOCK]
+        if len(data) == D.BLOCK:
+            out += D._encode_block(F.APP_AT + o, data)
+        else:
+            raw = bytearray(data) + (F.APP_AT + o).to_bytes(4, "little") + bytes(5) + b"\x05"
+            raw.append(F.block_xor(raw + b"\x00"))
+            out += F.encode_message(bytes(raw), 1 + len(D.HEADER) + -(-len(raw) * 8 // 7) + 1)
+    return image, bytes(out)
+
+
+def test_the_v207_layout_has_three_sector_start_messages():
+    image, syx = v207_shaped_update()
+    msgs = D.split_messages(syx)
+    assert len(msgs) == 1707 and len(msgs[-1]) == 111
+    lay = F.block_layout(msgs)
+    assert lay[0] == (0x20000, 192) and lay[682] == (0x3FF80, 192) and lay[1365] == (0x5FFC0, 192)
+    assert lay[-1] == (0x6FF80, 80)
+    assert F.sector_start_messages(msgs) == [0, 682, 1365]
+    assert F.update_image(syx) == image
+
+
+def test_sector_starts_come_from_the_load_address_and_length_not_the_index():
+    # a block whose 32-byte pages miss the boundary does not count; one that reaches it from below does
+    near = D._encode_block(0x40000 - 0xC0 + 0x10, bytes(192))     # pages at ...F50 + 32k: none on 0x40000
+    reach = D._encode_block(0x40000 - 0xA0, bytes(192))           # page 5 is at 0x40000
+    exact = D._encode_block(0x480000, bytes(192))
+    assert F.sector_start_messages([near, reach, exact]) == [1, 2]
+
+
+def test_update_gaps_wait_after_each_sector_start_only():
+    _, syx = v207_shaped_update()
+    msgs = D.split_messages(syx)
+    g = F.update_gaps(msgs)
+    assert [k for k, x in enumerate(g) if x == D.ERASE_WAIT] == [0, 682, 1365] and D.ERASE_WAIT == 4.0
+    assert all(x == D.message_gap(len(m)) for k, (x, m) in enumerate(zip(g, msgs)) if k not in (0, 682, 1365))
+
+
+def test_stream_update_sleeps_the_erase_wait_after_sector_starts(monkeypatch):
+    _, syx = v207_shaped_update()
+    import time
+    slept, sent = [], []
+    monkeypatch.setattr(time, "sleep", slept.append)
+
+    class Port:
+        send = sent.append
+    assert F.stream_update(Port(), syx) == 1707
+    assert sent == D.split_messages(syx) and slept == F.update_gaps(sent)
+    assert slept[0] == slept[682] == slept[1365] == 4.0 and slept[1] < 0.2
+
+
+def test_update_image_refuses_a_file_that_is_not_one_contiguous_app():
+    _, syx = _synthetic_update()
+    msgs = D.split_messages(syx)
+    with pytest.raises(ValueError, match="not one contiguous"):
+        F.update_image(msgs[0] + msgs[2])
+    with pytest.raises(ValueError, match="not one contiguous"):
+        F.update_image(D._encode_block(0x480000, bytes(192)))

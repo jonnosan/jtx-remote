@@ -11,8 +11,13 @@ What the loader does with it (disassembled from the updater, verified on the uni
 
 * **Bank-aware.** The load address is a physical NOR byte offset; the loader derives the bank from it and sets
   the bank latch, so an address in a sound-ROM bank is written to that bank (not bank 0).
-* **128 KB sector erase.** It erases the 128 KB sector whenever a block's address sits on a 128 KB boundary, so
-  one block at the sector base erases the whole sector; the rest only program.
+* **128 KB sector erase.** It programs each block in 32-byte pages from the load address, and erases the 128 KB
+  sector first (synchronously) whenever a page's address sits on a 128 KB boundary, so one block at the sector
+  base erases the whole sector; the rest only program. During the erase its 2,047-byte receive ring keeps filling
+  with no flow control: an erase longer than about 0.65-1 s at the line rate drops bytes and it hangs at 'Csum!',
+  so the sender waits ERASE_WAIT after every such block. Its erase poll judges the first status read, so rarely it
+  takes an erase for failed, skips the rest of that block and carries on (the screen flashes 'Failed' for about
+  100 ms), leaving 0xFF where the block was (seen on a unit, 25 Dec 2026; another whole send fixed it).
 * **32-byte page program**, 0xFF-padding a short final page; each block's write length comes from the message.
 * **Checksum-gated, and it HANGS on failure** ("download csum!") rather than writing a bad block. So every block
   must be exact, and two framing rules matter in practice:
@@ -42,7 +47,8 @@ SOUND_ROM_AT = TOC_AT                            # NOR below this is the boot lo
 _MIDI_BAUD = 31250
 LINE_MARGIN = 1.3                                # pacing: each message's line time x this ...
 MSG_GAP = 0.015                                  # ... plus this many seconds
-ERASE_WAIT = 4.0                                 # a recovery: seconds after the first block (it erases the sector)
+ERASE_WAIT = 4.0                                 # seconds after a block that erases a sector (a recovery's first;
+                                                 # an update's sector starts: sr18_firmware.update_gaps)
 
 
 def _pack_bits(data: bytes) -> bytes:
@@ -171,7 +177,8 @@ def message_gap(msg_len: int) -> float:
 
 def gaps(msgs, erase_wait: float | None = None) -> list[float]:
     """The wait after each message: `message_gap` of its length, except after the first when `erase_wait` is
-    given (a recovery: that block erases the 128 KB sector). A firmware update passes None (no extra wait)."""
+    given (a recovery: that block erases the 128 KB sector). A firmware update is paced by
+    `sr18_firmware.update_gaps` instead (it waits after every block that starts a sector)."""
     return [erase_wait if (k == 0 and erase_wait is not None) else message_gap(len(m)) for k, m in enumerate(msgs)]
 
 

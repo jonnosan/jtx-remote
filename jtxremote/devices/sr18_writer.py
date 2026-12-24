@@ -510,6 +510,32 @@ def check_factory(d, table=None, stub=V1, log=print, progress=None) -> dict:
     return {"matches": not differ, "differ": differ, "unknown": unknown}
 
 
+APP_AT = 0x20000                        # the app's NOR offset (a firmware update's first block loads here)
+
+
+def verify_app(d, image: bytes, stub=V2) -> list[tuple[int, int, int, int]]:
+    """Did a firmware update land whole? Hash the app's NOR on the unit (`nor_hash`, read only) in pieces of one
+    128 KB sector each from APP_AT (NOR address = APP_AT + offset in the decoded `image`; V2.07: 0x20000+0x20000,
+    0x40000+0x20000, 0x60000+0xFFD0) and compare each with `hash16` of the same image bytes. Returns the pieces
+    that differ as (nor_offset, length, unit_hash, image_hash); empty = all landed (about 1.2 s on a unit). A
+    mismatch means: send the WHOLE update again, never a part (a block at a sector start erases that sector).
+    Refuses, touching nothing, an image that is empty, of odd length or past bank 0."""
+    if not image or len(image) % 2:
+        raise WriteError(f"app image of {len(image)} bytes: hashed in 16-bit words, so it must be even and not empty")
+    if APP_AT + len(image) > BANK:
+        raise WriteError(f"app image of {len(image):#x} bytes from {APP_AT:#x} runs past bank 0 ({BANK:#x})")
+    load_writer(d, stub)
+    bad = []
+    for o in range(0, len(image), SECTOR):
+        piece = image[o:o + SECTOR]
+        unit, want = nor_hash(d, APP_AT + o, len(piece), stub=stub), hash16(piece)
+        if unit != want:
+            bad.append((APP_AT + o, len(piece), unit, want))
+    if stub is V1:
+        d.select_bank(0)
+    return bad
+
+
 # ---- reading the factory sound ROM (the way back) ---------------------------------------------------------------
 NUM_BANKS, PIECE_READ = 32, 0x4000
 MONITOR_WARMUP = 60.0                   # seconds of pings before giving up on the monitor (a just-opened network

@@ -520,7 +520,8 @@ def test_cli_send_recovery_refuses_a_file_that_is_not_a_recovery(tmp_path):
 
 def test_download_pacing_is_the_line_time_plus_margin(monkeypatch):
     """The schedule the TS port mirrors: line time (10 bits a byte at 31250 baud) x 1.3 + 15 ms after each
-    message; a recovery waits ERASE_WAIT (4 s) after its first block instead, a firmware update does not."""
+    message; a recovery waits ERASE_WAIT (4 s) after its first block instead, and a firmware update after each block
+    that starts a 128 KB sector (here the first: the recovery file's base is sector-aligned)."""
     sect = _known_sector()
     syx = DL.build_sector_download(lambda off, n: sect[off - 0x480000:off - 0x480000 + n], 0x480000)
     msgs = DL.split_messages(syx)
@@ -544,7 +545,7 @@ def test_download_pacing_is_the_line_time_plus_margin(monkeypatch):
     slept.clear()
     p = Port()
     F.stream_update(p, syx)
-    assert p.sent == msgs and slept == DL.gaps(msgs)
+    assert p.sent == msgs and slept == F.update_gaps(msgs) == g
 
 
 def test_firmware_identify_names_only_the_two_known_files():

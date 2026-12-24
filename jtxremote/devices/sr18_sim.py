@@ -540,8 +540,9 @@ class SimSR18:
     def _download(self, msg: bytes) -> None:
         """One update / recovery block, as the loader takes it: checksum-gated (a bad one hangs it), the 128 KB
         sector erased when the block starts on a sector boundary, then the bytes programmed. A block that runs
-        into a new sector part-way erases it too: inferred, not read from the loader (the stock update's 192-byte
-        blocks from 0x20000 never start on 0x40000 or 0x60000, and it flashes)."""
+        into a new sector part-way erases it too (the loader erases when one of its 32-byte pages starts on a 128 KB
+        boundary: V2.07's messages 682 and 1365; seen on a unit, 25 Dec 2026). Not modelled: the bytes it drops
+        during an erase with no wait after the block, and the rare misjudged erase that skips a block."""
         if self.download_state != "ready":
             return                                        # hung: it takes nothing more until a power cycle
         if len(msg) < 8 or msg[0] != 0xF0 or msg[-1] != 0xF7 or tuple(msg[1:6]) != UPDATE_HEADER:
