@@ -1,12 +1,15 @@
-"""Squarp Pyramid (MK1) plugin, over the PyraOS 4.03-M1 firmware.
+"""Squarp Pyramid (MK1) plugin, over the PyraOS 4.03-M2 firmware.
 
-Capabilities: RemotePanel (press / chord / read-screen / keys / map / watch), Monitor (ping / peek / poke / call),
-Firmware (build the 4.03-M1 image from your own stock, and flash help). The protocol is `F0 7D <op> … F7`; key
+Capabilities: RemotePanel (press / chord / turn / read-screen / keys / map / watch), Monitor (ping / peek / poke / call),
+Firmware (build the 4.03-M2 image from your own stock, and flash help). The protocol is `F0 7D <op> … F7`; key
 injection is a CALL of the panel dispatcher, and the screen is read by PEEK-ing the framebuffer. The protocol and
 the patch are documented at https://github.com/jonnosan/jtx-undocumented-midi-details (pyramid/).
 
-Encoder *turns* can't be injected (the UI reads the encoder counter directly, not the dispatch event); every other
-control works. SD_DUP isn't exposed (it isn't safe as built). A `FakePyramid` Port is included for tests.
+The Pyramid's own USB port works as the MIDI port (set MISC > USB to ON and restart it): use `--port Pyramid`. MIDI IN
+with MIDI A out works too; a reply comes back the way the request went in.
+
+Buttons, pads, chords, encoder clicks and encoder turns all work. SD_DUP isn't exposed (it is a sample of a save, not a
+backup). A `FakePyramid` Port is included for tests.
 """
 
 from __future__ import annotations
@@ -16,7 +19,7 @@ from typing import ClassVar
 
 from ..core.capabilities import Firmware, Monitor, RemotePanel
 from ..core.registry import register
-from ..firmware import pyraos_403_m1 as fw
+from ..firmware import pyraos_403_m2 as fw
 
 HDR = 0x7D
 SET_FLAGS, PEEK, PEEK_DATA, POKE = 0x10, 0x50, 0x51, 0x52
@@ -30,6 +33,8 @@ FRAMEBUFFER = 0x1000C7DC        # 1 KB display framebuffer (128x64, column-major
 BLOB_BASE = 0x0809B000          # PEEK here to confirm the patch is running (ping)
 BLOB_SIG = bytes([0xC0, 0xB2, 0x01, 0xB5])
 PEEK_CAP = 16
+POKE_CAP = 256                  # bytes in one message: a SysEx over about 750 bytes arrived damaged over USB from a Mac
+FLAGS = 0x1000F001              # the USB port's flags (MIDI IN has its own, 16 bytes on)
 W, H = 128, 64
 FB_LEN = W * H // 8             # 1024
 
@@ -126,12 +131,13 @@ class PyramidError(RuntimeError):
 
 @register("pyramid")
 class Pyramid(RemotePanel, Monitor, Firmware):
-    """Squarp Pyramid on PyraOS 4.03-M1, over a Port (`send`/`recv`). Pass `port=None` for firmware-only use."""
+    """Squarp Pyramid on PyraOS 4.03-M2, over a Port (`send`/`recv`). Pass `port=None` for firmware-only use."""
 
-    def __init__(self, port=None, reply_timeout: float = 1.0, settle: float = 0.3):
+    def __init__(self, port=None, reply_timeout: float = 1.0, settle: float = 0.3, tap: float = 0.05):
         self.port = port
         self.reply_timeout = reply_timeout
         self.settle = settle
+        self.tap = tap                  # a mode button switches only when let go within about 0.1 s
 
     # -- transport helpers
     def _send(self, op, payload=()):
@@ -158,10 +164,13 @@ class Pyramid(RemotePanel, Monitor, Firmware):
         got = 0
         while got < length:
             n = min(PEEK_CAP, length - got)
-            self._drain()
-            self._send(PEEK, [*septets(addr + got, 5), *septets(n, 2)])
-            data = self._await(PEEK_DATA)
-            if data is None:
+            for _ in range(2):                  # while notes or clock go out over USB a reply can be lost; ask once more
+                self._drain()
+                self._send(PEEK, [*septets(addr + got, 5), *septets(n, 2)])
+                data = self._await(PEEK_DATA)
+                if data is not None:
+                    break
+            else:
                 raise PyramidError(f"no PEEK reply for {addr + got:#010x} (+{n})")
             out += data[:n]
             got += len(data[:n]) or n
@@ -169,7 +178,9 @@ class Pyramid(RemotePanel, Monitor, Firmware):
 
     def poke(self, addr: int, data: bytes) -> None:
         data = bytes(data)
-        self._send(POKE, [*septets(addr, 5), *septets(len(data), 2), *nibbles(data)])
+        for i in range(0, len(data), POKE_CAP):
+            part = data[i:i + POKE_CAP]
+            self._send(POKE, [*septets(addr + i, 5), *septets(len(part), 2), *nibbles(part)])
 
     def call(self, target: int, arg0: int = 0, arg1: int = 0) -> int:
         self._drain()
@@ -198,12 +209,28 @@ class Pyramid(RemotePanel, Monitor, Firmware):
     def _inject(self, press_type, code=0, release=True):
         self.call(DISPATCH, press_type, code)
         if release:
-            time.sleep(self.settle)
+            time.sleep(self.tap)
             self.call(DISPATCH, press_type - 0x10, code)
+            time.sleep(self.settle)
 
     def press(self, key: str) -> None:
         t, c = key_code(key)
         self._inject(t, c, release=True)
+
+    def turn(self, steps: int, encoder: int = 0, hold: str | None = None) -> None:
+        """Turn encoder 0 (main) or 1..5 by `steps` detents (negative: the other way), with key `hold` held down."""
+        if not 0 <= encoder <= 5:
+            raise ValueError("encoder is 0 (main) .. 5")
+        if hold:
+            t, c = key_code(hold)
+            self.call(DISPATCH, t, c)
+            time.sleep(self.tap)
+        for _ in range(abs(steps)):
+            self.call(DISPATCH, (0x20 if steps > 0 else 0x10) + encoder, 0)
+            time.sleep(0.02)
+        if hold:
+            self.call(DISPATCH, t - 0x10, c)
+        time.sleep(self.settle)
 
     def chord(self, modifier: str, key: str) -> None:
         mt, mc = key_code(modifier)
@@ -237,6 +264,17 @@ class Pyramid(RemotePanel, Monitor, Firmware):
             self.set_flags()
         return events
 
+    @staticmethod
+    def cli_verbs():
+        """`pyramid turn STEPS [--encoder N] [--hold KEY]`"""
+        def turn(dev, rest, out):
+            opt = dict(zip(rest[1::2], rest[2::2]))
+            if len(rest) % 2 == 0 or set(opt) - {"--encoder", "--hold"}:
+                raise SystemExit("usage: pyramid turn STEPS [--encoder N] [--hold KEY]")
+            dev.turn(int(rest[0]), int(opt.get("--encoder", 0)), opt.get("--hold"))
+            out("ok")
+        return {"turn": (True, turn)}
+
     # watch_screen is the generic one from RemotePanel (polls this plugin's read_screen)
 
     # -- Firmware
@@ -249,7 +287,7 @@ class Pyramid(RemotePanel, Monitor, Firmware):
 
 # ---- a simulated Pyramid (a Port) for tests -----------------------------------------------------------------
 class FakePyramid:
-    """A fake Port modelling a Pyramid on PyraOS 4.03-M1: answers PEEK/POKE/CALL/SET_FLAGS and tees keys when
+    """A fake Port modelling a Pyramid on PyraOS 4.03-M2: answers PEEK/POKE/CALL/SET_FLAGS and tees keys when
     KEY_DUP is on. `press_physical(type, code)` simulates a panel press."""
 
     MODE_BYTE: ClassVar[dict] = {0xF0: ord("L"), 0xF1: ord("S"), 0xF2: ord("T"), 0xF3: ord("Q"), 0xF4: ord("F")}
@@ -268,7 +306,7 @@ class FakePyramid:
     def _peekbyte(self, a):
         if FRAMEBUFFER <= a < FRAMEBUFFER + FB_LEN:
             return self.fb[a - FRAMEBUFFER]
-        if a == 0x2002FFF1:
+        if a == FLAGS:
             return self.flags
         return self.mem.get(a, 0)
 
@@ -279,7 +317,7 @@ class FakePyramid:
                 self.fb[a - FRAMEBUFFER] = b
             else:
                 self.mem[a] = b
-            if a == 0x2002FFF1:
+            if a == FLAGS:
                 self.flags = b
 
     def _render(self):

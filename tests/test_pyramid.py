@@ -6,7 +6,7 @@ import pytest
 
 from jtxremote.core import cli
 from jtxremote.devices import pyramid as P
-from jtxremote.firmware import pyraos_403_m1 as fw
+from jtxremote.firmware import pyraos_403_m2 as fw
 
 
 def no_sleep(monkeypatch):
@@ -53,6 +53,18 @@ def test_peek_poke_round_trip_and_pagination():
     assert d.peek(0x20001000, 40) == bytes(range(40))   # 16+16+8
 
 
+def test_poke_splits_long_writes_and_peek_asks_again():
+    d, sim = dev()
+    sent, send = [], sim.send
+    sim.send = lambda m: (sent.append(len(m)), send(m))[1]
+    data = bytes(i & 0xFF for i in range(600))
+    d.poke(0x20001000, data)
+    assert len(sent) == 3 and max(sent) < 750 and d.peek(0x20001000, 600) == data
+    lost = [1]
+    sim.send = lambda m: lost.pop() if lost else send(m)       # the first request goes missing
+    assert d.peek(0x20001000, 16) == data[:16]
+
+
 def test_ping_and_hw_version():
     d, sim = dev()
     assert d.ping() is True and d.hw_version() == 0x84
@@ -75,12 +87,16 @@ def test_chord(monkeypatch):
     assert sim.injected == [(0xF3, 0), (0x90, 2), (0x80, 2), (0xE3, 0)]
 
 
-def test_encoder_turn_inject_is_a_no_op(monkeypatch):
+def test_encoder_turns(monkeypatch):
     no_sleep(monkeypatch)
     d, sim = dev()
-    before = sim.mode
-    d._inject(0x20, 0)
-    assert (0x20, 0) in sim.injected and sim.mode == before
+    d.turn(2, hold="bpm")
+    d.turn(-1, encoder=3)
+    assert sim.injected == [(0xF7, 0), (0x20, 0), (0x20, 0), (0xE7, 0), (0x13, 0)]
+    sim.injected.clear()
+    lines = []
+    assert cli.main(["pyramid", "turn", "-2", "--encoder", "1"], device=d, out=lines.append) == 0
+    assert sim.injected == [(0x11, 0)] * 2 and lines == ["ok"]
 
 
 def test_read_screen():
@@ -104,7 +120,7 @@ def test_capture_keys():
 
 # ---- firmware ------------------------------------------------------------------------------------------------
 def test_firmware_constants_and_refusal():
-    assert len(fw.BLOB) == 804 and len(fw.SPLICES) == 4
+    assert len(fw.BLOB) == 1286 and len(fw.SPLICES) == 5
     assert all(len(exp) == 8 and len(new) == 8 for _, exp, new in fw.SPLICES)
     with pytest.raises(fw.FirmwareError):
         fw.build_image(b"\x00" * 1000)            # not stock 4.03

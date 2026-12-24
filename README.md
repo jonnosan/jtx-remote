@@ -25,7 +25,7 @@ A plugin per device declares which of three capabilities the unit exposes:
 
 | Device | RemotePanel | Monitor | Firmware | Notes |
 |---|---|---|---|---|
-| `pyramid` | ✓ | ✓ | ✓ | Squarp Pyramid (MK1), via the **PyraOS 4.03-M1** patch. Encoder *turns* can't be injected; the SD-write tee isn't exposed |
+| `pyramid` | ✓ | ✓ | ✓ | Squarp Pyramid (MK1), via the **PyraOS 4.03-M2** patch, over its own USB port or MIDI. The whole panel: keys, pads, chords, encoder turns. The SD-write tee isn't exposed |
 | `orbit9090` | ✓ | | | E-mu Orbit 9090 (V2), its **stock** front panel (6 switches + a 2×16 character screen with a cursor and LEDs). No `map` (it has no screen-event tee); the data wheel is the `down`/`up` keys |
 | `e6400` | ✓ | ✓ | ✓ | E-mu E6400 and its Classic E4 siblings. Panel (press keys, read the 240×64 screen, `draw` to it, `map` the unit's own key presses) on **stock EOS 4.62** — E-mu's [PEPtalk](https://github.com/jonnosan/jtx-undocumented-midi-details/tree/main/e6400) protocol, prior art credited there; the monitor on **EOS 4.63** (`flash` builds that image from your stock 4.62 floppy). No `chord` (the panel has no key-combination surface) |
 | `dsp1000p` | | ✓ | ✓ | Behringer DSP1000P (Virtualizer Pro), via our **firmware 2.0** (an EPROM swap: `flash` builds the image to burn from *your own* REV 1.0a read, D3/D4-exchanged for the board, `--27c512` for a doubled 64 KB image). Monitor over IRAM, code, the EEPROM and the DSP's coefficients (flat addresses `space << 16 \| addr`); `status` (version, tempo, sync page, effect), `meters` (the 2.0 meter stream). 2.0 itself adds tempo sync, synced LFOs, freeze, tap tempo: see the write-up |
@@ -51,10 +51,12 @@ works, so you can wrap any MIDI library, a socket or a pipe.
 ```
 jtx-remote --list-ports
 
-# Squarp Pyramid on PyraOS 4.03-M1 (needs the patch flashed — see Firmware below)
+# Squarp Pyramid on PyraOS 4.03-M2 (needs the patch flashed — see Firmware below)
 jtx-remote --port "Pyramid" pyramid ping
 jtx-remote --port "Pyramid" pyramid press live
 jtx-remote --port "Pyramid" pyramid chord seq pad3
+jtx-remote --port "Pyramid" pyramid turn 5 --hold bpm        # main encoder, 5 clicks up, BPM held
+jtx-remote --port "Pyramid" pyramid turn -2 --encoder 3
 jtx-remote --port "Pyramid" pyramid read-screen
 jtx-remote --port "Pyramid" pyramid peek 0x0809b000 16
 jtx-remote --port "Pyramid" pyramid map --seconds 60      # press controls; prints each code
@@ -92,7 +94,7 @@ jtx-remote --port "E6400" e6400 ping                      # is EOS 4.63 running?
 jtx-remote --port "E6400" e6400 peek 0xf4c5b8 16
 
 # build the custom firmware from your own stock image (no MIDI needed)
-jtx-remote pyramid flash PyraOs.bin PyraOs-4.03-M1.bin
+jtx-remote pyramid flash PyraOs.bin PyraOs-4.03-M2.bin
 jtx-remote e6400 flash eos462update.img eos463.img
 jtx-remote pyramid flash-help
 ```
