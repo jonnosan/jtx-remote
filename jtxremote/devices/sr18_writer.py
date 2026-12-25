@@ -526,13 +526,21 @@ def verify_app(d, image: bytes, stub=V2) -> list[tuple[int, int, int, int]]:
         raise WriteError(f"app image of {len(image):#x} bytes from {APP_AT:#x} runs past bank 0 ({BANK:#x})")
     load_writer(d, stub)
     bad = []
-    for o in range(0, len(image), SECTOR):
-        piece = image[o:o + SECTOR]
-        unit, want = nor_hash(d, APP_AT + o, len(piece), stub=stub), hash16(piece)
-        if unit != want:
-            bad.append((APP_AT + o, len(piece), unit, want))
-    if stub is V1:
-        d.select_bank(0)
+    try:
+        for o in range(0, len(image), SECTOR):
+            piece = image[o:o + SECTOR]
+            unit, want = nor_hash(d, APP_AT + o, len(piece), stub=stub), hash16(piece)
+            # v2 answers an error code in place of a hash (the sample DMA never stopped, a timeout): the check did
+            # not run, which is not the same as the firmware not landing (a real hash equal to one of these four
+            # values is a 1 in 2**30 chance per piece)
+            if stub is V2 and unit in V2_ERRORS and unit != want:
+                raise WriteError(f"{APP_AT + o:#x}: the check did not run ({V2_ERRORS[unit]}); nothing is known "
+                                 "about the firmware yet: stop the unit, let any sound end, and check again")
+            if unit != want:
+                bad.append((APP_AT + o, len(piece), unit, want))
+    finally:
+        if stub is V1:
+            d.select_bank(0)
     return bad
 
 

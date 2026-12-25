@@ -136,3 +136,16 @@ def test_cli_firmware_verify_on_a_unit_that_does_not_answer_says_resend(update, 
     monkeypatch.setattr(W, "MONITOR_WARMUP", 0.0)
     rc, _ = _cli(S.SR18(sim, reply_timeout=0.05), "firmware-verify", v207_file)
     assert rc.startswith("exit: no answer from the V2.07 monitor") and "WHOLE update again" in rc
+
+
+def test_a_check_that_could_not_run_is_not_called_a_bad_flash(update, monkeypatch):
+    """v2's error codes (here E_BUSY: the sample DMA never stopped) are not hashes: the check says it did not run,
+    and never advises a resend of a good flash."""
+    image, syx = update
+    d, sim = _flashed(syx, monkeypatch)
+    sim.dma_stuck = True
+    with pytest.raises(W.WriteError, match="the check did not run"):
+        W.verify_app(d, image)
+    sim.dma_stuck = False
+    assert W.verify_app(d, image) == []
+
